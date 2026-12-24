@@ -12,6 +12,9 @@
 │   ├── scripts/        # 数据管道/工具脚本
 │   └── lib/            # env / prisma / auth / rag 等核心模块
 ├── frontend/           # Next.js 16 + pnpm + Tailwind（端口 3000）
+├── hcqr.js/            # 基于 Kekule.js 的 React 化学编辑器与 Viewer
+├── deploy/             # 打包、升级、迁移、备份、恢复和 systemd 服务
+├── deploy.sh           # 仅首次安装使用
 └── docker-compose.yml  # 容器化部署参考（当前生产用原生 systemd 部署）
 ```
 
@@ -25,6 +28,7 @@
 | 数据库 | PostgreSQL 16 + pgvector（RAG 向量检索） |
 | 模型 | DeepSeek（对话，OpenAI 兼容）、SiliconFlow bge-m3（embedding） |
 | 化学计算 | RDKit（python_service，分子/逆合成/论文抓取） |
+| 化学编辑与预览 | [hcqr.js](hcqr.js/README.md) · [界面与兼容性验证](docs/hcqr.md) |
 
 ---
 
@@ -42,9 +46,9 @@ CREATE EXTENSION IF NOT EXISTS vector;
 
 ```bash
 cd backend
-npm install
-npx prisma generate        # 生成 Prisma Client（输出到 backend/generated）
+npm ci --include=dev
 cp .env.example .env.development   # 填入真实值
+npx prisma generate        # 生成 Prisma Client（输出到 backend/generated）
 npm run dev                # 同时启动 Node(8000) + Python(5000)
 ```
 
@@ -52,10 +56,19 @@ npm run dev                # 同时启动 Node(8000) + Python(5000)
 
 ```bash
 cd frontend
-pnpm install
+pnpm install               # 或使用 npm install
 cp .env.example .env.development   # NEXT_PUBLIC_BETTER_AUTH_URL=http://localhost:8000
 pnpm dev                   # http://localhost:3000
 ```
+
+### 4. 本地编辑器依赖
+
+仓库已包含 `hcqr.js` 源码以及前端依赖的本地编辑器包：
+
+- `frontend/vendor/hcqr.js-1.0.0-beta.8.tgz`：当前前端使用的构建产物
+- `frontend/vendor/kekule`：本地 Kekule 依赖
+
+克隆仓库后无需预先构建编辑器，直接安装前端依赖即可。若修改了 `hcqr.js`，请按 [hcqr.js/README.md](hcqr.js/README.md) 构建并在 `hcqr.js` 目录执行 `npm pack`，将新生成的 tgz 放入 `frontend/vendor/`，同步更新 `frontend/package.json` 与 `frontend/pnpm-lock.yaml`，并更新 `.gitignore` 中放行的版本号。
 
 ### 环境变量加载规则
 
@@ -71,10 +84,33 @@ pnpm dev                   # http://localhost:3000
 
 ## 生产部署（原生 systemd，无 Docker / 无宝塔）
 
-### 一键部署脚本（推荐）
+### 现有服务器升级
+
+**本次版本必须先迁移旧库。** 请按 [更新、验收与回退指南](deploy/README.md) 操作。升级脚本读取服务器当前数据，不需要把 `chemistry_20261023_120207.sql.gz` 导回线上。
 
 ```bash
-git clone <你的仓库地址> && cd Chemistry
+# 本地项目根目录，打包当前工作区（包括未提交的代码及编辑器安装包）
+# 如果使用已生成的同名包，直接执行下一行 scp。代码更改后请换一个新版本名打包。
+bash deploy/package.sh deploy/dist/chemistry-20261220-hcqr-beta8.tar.gz
+scp deploy/dist/chemistry-20261220-hcqr-beta8.tar.gz{,.sha256} 用户名@服务器:/tmp/
+
+# 服务器，使用新目录，保留旧版本
+cd /tmp
+sha256sum -c chemistry-20261220-hcqr-beta8.tar.gz.sha256 &&
+  sudo mkdir /www/wwwroot/chemistry-20261220-hcqr-beta8 &&
+  sudo tar -xzf chemistry-20261220-hcqr-beta8.tar.gz --no-same-owner -C /www/wwwroot/chemistry-20261220-hcqr-beta8
+cd /www/wwwroot/chemistry-20261220-hcqr-beta8
+sudo bash deploy/upgrade.sh "$PWD" --check
+# 确认目标库、冲突报告和维护窗口，执行正式更新
+sudo bash deploy/upgrade.sh "$PWD"
+```
+
+脚本先构建，再短暂停服，自动备份并在一个事务内完成正文 v3、条件 v4 和旧云草稿迁移。安装前保留 `/www/chemistry.env` 和 `/www/wwwroot/current` 指向的旧版。备份与报告在 `/www/backup/database/migrations/`。服务检查失败会尝试恢复旧版程序，已提交的数据库变更需要按指南另行回退。
+
+### 全新机器一键安装
+
+```bash
+git clone "你的仓库地址" Chemistry && cd Chemistry
 sudo bash deploy.sh
 ```
 
@@ -114,21 +150,14 @@ sudo DOMAIN=chem.example.com DB_PASSWORD=xxx LLM_API_KEY=xxx SILICONFLOW_API_KEY
 
 ### 1. 上传代码
 
-```bash
-# 本机
-rm -rf backend/node_modules frontend/node_modules   # 别传 node_modules
-git push   # 或 scp -r 整个项目到服务器
-```
+在本地使用 `bash deploy/package.sh`，上传生成的压缩包和校验文件。按[更新指南](deploy/README.md)中的方式校验并解压。以下手动安装示例使用目录 `/www/wwwroot/chemistry`。
 
 ### 2. 服务器基础环境
 
 ```bash
-# Node 22 LTS + pnpm（国内先配镜像）
-npm config set registry https://registry.npmmirror.com
-pnpm config set registry https://registry.npmmirror.com
+# 安装 Node 22 和 Python 虚拟环境支持，前端构建脚本会选择项目锁定的 pnpm
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt install -y nodejs nginx certbot python3-certbot-nginx
-sudo npm install -g pnpm
+sudo apt install -y nodejs python3-venv nginx certbot python3-certbot-nginx
 ```
 
 ### 3. 数据库（PostgreSQL 16 + pgvector）
@@ -138,33 +167,12 @@ sudo apt install -y postgresql-16 postgresql-16-pgvector
 sudo systemctl enable --now postgresql
 ```
 
-**从本机迁移数据**（本机导出 → 服务器恢复）：
+已有服务器请用上面的升级流程。手动新建实例时，先创建应用角色、由应用角色拥有的空库和 pgvector 扩展。按实际端口调整以下示例。
 
 ```bash
-# 本机：导出（自定义格式 + 压缩）
-pg_dump -h localhost -U postgres -d chemistry -Fc -f chemistry_dump.dump
-gzip chemistry_dump.dump
-scp chemistry_dump.dump.gz user@服务器:/tmp/
-
-# 服务器：解压 → 建库 → 恢复
-gunzip /tmp/chemistry_dump.dump.gz
-sudo -u postgres psql
-  CREATE USER chemapp WITH PASSWORD '强密码';
-  CREATE DATABASE chemistry OWNER chemapp;
-  \q
-sudo -u postgres pg_restore -d chemistry --no-owner /tmp/chemistry_dump.dump
-```
-
-> ⚠️ **恢复后必须授权**（dump 的表 owner 是 postgres，应用连库的 chemapp 会 `permission denied`）：
-> ```bash
-> sudo -u postgres -p 5433 psql -d chemistry -c "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO chemapp; GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO chemapp; GRANT USAGE, CREATE ON SCHEMA public TO chemapp;"
-> ```
-
-验证：
-
-```bash
-sudo -u postgres -p 5433 psql -d chemistry -c "SELECT count(*) FROM rag_chunk;"
-# 期望输出 996（RAG 向量数据）
+sudo -u postgres createuser -p 5433 -P chemapp
+sudo -u postgres createdb -p 5433 -O chemapp chemistry
+sudo -u postgres psql -p 5433 -d chemistry -c 'CREATE EXTENSION vector;'
 ```
 
 > 多实例排查：`pg_lsclusters` 看 apt 集群；`ss -tlnp | grep 543[0-9]` 看所有 PG。宝塔自带的 PG 端口可能是 5432，apt 的是 5433，别连错。
@@ -172,17 +180,12 @@ sudo -u postgres -p 5433 psql -d chemistry -c "SELECT count(*) FROM rag_chunk;"
 ### 4. 后端 + Python 服务
 
 ```bash
-cd /www/wwwroot/chemistry/backend
-npm install
-export NODE_ENV=production      # 写进 ~/.bashrc 更好
-npx prisma generate
-
-cd python_service
+cd /www/wwwroot/chemistry/backend/python_service
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
-`.env.production`（关键项）：
+`backend/.env.production` 中的关键项如下。
 
 ```ini
 DATABASE_URL="postgresql://chemapp:强密码@localhost:5433/chemistry?schema=public"
@@ -194,19 +197,38 @@ PYTHON_URL=http://127.0.0.1:5000
 RDKIT_PYTHON_PATH=/www/wwwroot/chemistry/backend/python_service/.venv/bin/python
 LLM_API_KEY=你的DeepSeekKey
 SILICONFLOW_API_KEY=你的SiliconFlowKey   # RAG 必配
-SMTP_HOST=smtp.qq.com  SMTP_PORT=465  SMTP_USER=你的QQ邮箱  SMTP_PASS=你的授权码
+SMTP_HOST=smtp.qq.com
+SMTP_PORT=465
+SMTP_USER=你的QQ邮箱
+SMTP_PASS=你的授权码
+```
+
+在上面配置的**新空库**中选择一种初始化方式。已有备份时由应用账号恢复，保证后续能更新表结构。
+
+```bash
+cd /www/wwwroot/chemistry
+export NODE_ENV=production CHEM_ENV_FILE="$PWD/backend/.env.production"
+source deploy/runtime.sh
+chemistry_node
+chemistry_config
+(cd backend && npm ci --include=dev && node_modules/.bin/prisma generate)
+
+# 二选一。导入旧备份，或仅在全新空库首次建表
+bash deploy/restore-db.sh /tmp/chemistry_20261023_120207.sql.gz
+# (cd backend && node_modules/.bin/prisma db push)
+
+bash deploy/migrate-db.sh --apply
 ```
 
 ### 5. 前端
 
 ```bash
 cd /www/wwwroot/chemistry/frontend
-pnpm install
 cat > .env.production << 'EOF'
 NEXT_PUBLIC_BETTER_AUTH_URL=https://你的域名
 FRONTEND_URL=https://你的域名
 EOF
-pnpm build
+NEXT_PUBLIC_BETTER_AUTH_URL=https://你的域名 bash ../deploy/build-frontend.sh
 ```
 
 > ⚠️ `NEXT_PUBLIC_` 变量**构建时打进 JS 包**，改了必须重新 `pnpm build`。
@@ -242,6 +264,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/www/wwwroot/chemistry/backend/python_service
+EnvironmentFile=/www/wwwroot/chemistry/backend/.env.production
 ExecStart=/www/wwwroot/chemistry/backend/python_service/.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 5000
 Restart=always
 RestartSec=3
@@ -285,6 +308,7 @@ server {
     listen 80;
     listen [::]:80;
     server_name 你的域名;
+    client_max_body_size 6m;
 
     location /uploads/ {
         proxy_pass http://127.0.0.1:8000;
@@ -331,33 +355,17 @@ sudo certbot --nginx -d 你的域名   # 自动 HTTPS + 续期
 
 ---
 
-## 日常更新
+## 日常更新和备份
+
+每次发布都使用新目录，执行[升级流程](deploy/README.md)。保留旧代码、环境配置和备份，验收后再清理。生产升级不要执行 `prisma db push` 或 `--accept-data-loss`，这会影响由 SQL 维护的 pgvector 索引。
 
 ```bash
-cd /www/wwwroot/chemistry && git pull
-
-# 后端（改了 prisma schema 才需要 generate / db push）
-cd backend && npm install && npx prisma generate && sudo systemctl restart chem-backend
-
-# 前端（NEXT_PUBLIC_ 变了必须 build）
-cd frontend && pnpm install && pnpm build && sudo systemctl restart chem-frontend
-
-# Python（改了 python_service 才需要）
-cd backend/python_service && .venv/bin/pip install -r requirements.txt && sudo systemctl restart chem-python
-
-# Nginx 配置变更
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-## 数据库备份
-
-```bash
-# 手动备份
-sudo -u postgres -p 5433 pg_dump -d chemistry -Fc | gzip > /www/backup/chemistry_$(date +%Y%m%d).dump.gz
+# 手动备份，默认保留最近 14 份日常备份
+sudo bash /www/wwwroot/current/deploy/backup-db.sh
 
 # 每日凌晨 3 点自动备份
 sudo crontab -e
-# 0 3 * * * sudo -u postgres -p 5433 pg_dump -d chemistry -Fc | gzip > /www/backup/chemistry_$(date +\%Y\%m\%d).dump.gz
+# 0 3 * * * /bin/bash /www/wwwroot/current/deploy/backup-db.sh >> /var/log/chemistry-backup.log 2>&1
 ```
 
 ## 运维命令速查
@@ -374,7 +382,7 @@ ss -tlnp | grep -E ':(3000|5000|8000|5433)'   # 端口监听检查
 |---|---|---|
 | npm 超时 | 国内网络 | `npm config set registry https://registry.npmmirror.com` |
 | 500 / 循环重启 | 残留进程占端口 | `ss -tlnp | grep 端口` → `kill pid` |
-| `permission denied for table` | 表 owner 是 postgres | 执行上方 GRANT 授权命令 |
+| `permission denied for table` | 表 owner 是 postgres | 核对账号、库名和[表权限](deploy/README.md) |
 | 前端 500 | `pnpm start` 兼容问题 | systemd 里直接 `node .../next start` |
 | 改环境变量不生效 | `NEXT_PUBLIC_` 打进包 | 改完必须 `pnpm build` |
 | 聊天不流式 | Nginx 缓冲 | `proxy_buffering off;` |

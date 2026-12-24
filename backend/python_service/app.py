@@ -7,6 +7,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from rdkit_utils import (
     find_smart_pattern_in_kekule_json,
     match_smarts_batch,
+    mol_block_to_smiles,
     predict_products_of_reaction_smiles
 )
 from paper_routes import router as paper_router
@@ -105,12 +106,16 @@ class MatchBatchRequest(BaseModel):
     smartsList: List[str]
     molBlocks: List[str]
 
+class MolBlockRequest(BaseModel):
+    molBlock: str
+
 class MatchBatchResponse(BaseModel):
     matched: List[List[bool]] = []
 
 class PredictRequest(BaseModel):
     reactionSmarts: str
-    smilesList: List[str]
+    smilesList: Optional[List[str]] = None
+    molBlocks: Optional[List[str]] = None
 
 class PredictResponse(BaseModel):
     productSets: List[List[str]] = []
@@ -120,31 +125,36 @@ class PredictResponse(BaseModel):
 
 
 @app.post("/api/match-smarts")
-async def match_smarts(request: MatchRequest):
-    try:
-        result = find_smart_pattern_in_kekule_json(request.smarts, request.molBlock)
-        if "error" in result:
-             raise HTTPException(status_code=400, detail=result["error"])
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def match_smarts(request: MatchRequest):
+    result = find_smart_pattern_in_kekule_json(request.smarts, request.molBlock)
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
 
 
 @app.post("/api/match-smarts-batch")
-async def match_smarts_batch_route(request: MatchBatchRequest):
+def match_smarts_batch_route(request: MatchBatchRequest):
     try:
-        matrix = match_smarts_batch(request.smartsList, request.molBlocks)
-        return {"matched": matrix}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return {"matched": match_smarts_batch(request.smartsList, request.molBlocks, strict_drawings=True)}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post("/api/molblock-to-smiles")
+def molblock_to_smiles_route(request: MolBlockRequest):
+    try:
+        return {"smiles": mol_block_to_smiles(request.molBlock)}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.post("/api/predict-products")
-async def predict_products_route(request: PredictRequest):
-    try:
-        return predict_products_of_reaction_smiles(request.reactionSmarts, request.smilesList)
-    except Exception as e:
-         raise HTTPException(status_code=500, detail=str(e))
+def predict_products_route(request: PredictRequest):
+    if (request.molBlocks is None) == (request.smilesList is None):
+        raise HTTPException(status_code=400, detail="请提供 MOL 文件内容或 SMILES 列表。")
+    if request.molBlocks is not None:
+        return predict_products_of_reaction_smiles(request.reactionSmarts, request.molBlocks, mol_blocks=True)
+    return predict_products_of_reaction_smiles(request.reactionSmarts, request.smilesList)
 
 
 if __name__ == "__main__":

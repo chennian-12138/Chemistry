@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -61,7 +62,15 @@ export default function AppSidebarUser() {
     };
   }, [pathname, loggedIn]);
 
-  if (isPending) return <div>Loading...</div>;
+  if (isPending) {
+    return (
+      <SidebarMenu>
+        <SidebarMenuItem aria-busy="true">
+          <Skeleton className="h-10 w-full rounded-md" />
+        </SidebarMenuItem>
+      </SidebarMenu>
+    );
+  }
   // 匿名用户：展示登录/注册入口，不再强制跳走
   if (!session) {
     return (

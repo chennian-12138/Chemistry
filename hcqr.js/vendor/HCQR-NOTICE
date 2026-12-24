@@ -1,0 +1,18 @@
+hcqr.js includes material from the local Ketcher React source tree.
+Copyright EPAM Systems. Distributed under Apache License 2.0.
+See Ketcher-LICENSE and Ketcher-NOTICE.
+
+Modified material
+- Element colors adapted from ketcher-core/src/domain/constants/elementColor.ts.
+- Reaction and electron arrow geometry adapted from ketcher-core/src/application/render/{draw.ts,pathBuilder.ts,restruct/rekcjglyph.ts} for native KCJ paths.
+- src/assets/icons/files converted to JSX. SVG dimensions and attributes normalized.
+- src/script/ui/data/templates.js and src/templates/library.sdf converted to MOL records.
+- Toolbar grouping, button and layout styles adapted from React toolbars, IconButton and LESS files.
+- The selection, menu, keyboard and chemistry commands use the hcqr.js adapter for Kekule.js.
+- The local Indigo worker was extracted from a Ketcher standalone build for SMILES conversion and layout.
+
+Kekule.js and Indigo retain their respective licenses in this directory.
+
+The rich text dialog uses Lexical (MIT) and the toolbar arrangement of Ketcher's
+Text dialog. The atom and bond selection colors, contours and double bond inset
+calculation follow the Ketcher 2D renderer. See Ketcher-LICENSE and Ketcher-NOTICE.

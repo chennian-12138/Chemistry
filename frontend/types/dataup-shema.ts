@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { ReactionDoc } from "./reaction-doc";
+import { CONDITION_KEYS } from "./reaction-conditions";
 
 // 下面定义的是dataup中各个输入框中值的类型，使用z.enum进行。
 // 这里的as const是zod的需求，否则会将其认为是一个字符串。
@@ -20,6 +22,7 @@ export const reactionForms = [
   "还原反应",
   "周环反应",
 ] as const;
+// ---- 旧版固定字段条件：仅 deprecated ReactionDiscriptions / 旧 reactionSections 使用 ----
 export const temperatures = ["-", "高温", "加热", "室温", "低温"] as const;
 export const pressures = ["-", "高压", "低压"] as const;
 export const durations = ["-", "短时间反应", "长时间反应"] as const;
@@ -103,11 +106,27 @@ export const reviewInfo = z
 // 定义frontend/pages/dashboard/DataUp中四个组件分别需要的type。
 
 // 第一个metaShema，用于frontend/pages/dashboard/DataUp/ReactionMetaData.tsx
+
+/** v4：条件按需添加，一条条件一个对象；自定义条件用 key="custom" + label。 */
+const conditionEntrySchema = z.union([
+  z.object({
+    key: z.enum(CONDITION_KEYS),
+    value: z.string().max(200),
+  }),
+  z.object({
+    key: z.literal("custom"),
+    label: z.string().max(50),
+    value: z.string().max(200),
+  }),
+]);
+
 const metaSchema = z.object({
   name: z.string().min(1, "反应名称不能为空"),
   mechanismType: z.enum(mechanismTypes),
   form: z.enum(reactionForms),
   tags: z.string().optional(), //tags可有可无，使用optional()
+  /** v4：反应级条件条目，未添加即未记录 */
+  conditions: z.array(conditionEntrySchema),
 });
 
 // 在定义smartsPatterns之前，需要对录入的SMARTS进行定义，示例json中给出的定义demo如下：
@@ -168,12 +187,26 @@ const reactionSectionSchema = z.object({
 });
 
 // 组合，导出
+//
+// v2：正文是 content（整篇 Tiptap 文档），不再有 reactionSections。
+// 旧草稿/旧审核数据仍可能带 reactionSections，读取端会 normalize。
 export const dataupSchema = z.object({
   id: z.string().optional(),
   meta: metaSchema,
   smartsPatterns: z.array(smartsPatternsSchema),
-  reactionSections: z.array(reactionSectionSchema),
+  content: z.any().optional(),
+  reactionSections: z.array(reactionSectionSchema).optional(),
+  schemaVersion: z.number().optional(),
+  /** 本地草稿的稳定 id，避免未命名草稿每次自动保存都新增一条 */
+  draftId: z.string().optional(),
   reviewInfo: reviewInfo,
 });
 // 导出定义
 export type DataupSchema = z.infer<typeof dataupSchema>;
+
+/** 提交给后端的 v2 载荷 */
+export type DataupPayload = DataupSchema & {
+  content: ReactionDoc;
+  contentText: string;
+  schemaVersion: number;
+};

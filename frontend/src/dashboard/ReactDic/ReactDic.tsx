@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/src/i18n/language-provider";
 import KeywordSearch from "./keywordSearch";
 import MolSearch from "./MolSearch";
@@ -15,6 +15,9 @@ export default function ReactDic() {
   const router = useRouter();
   const { t } = useI18n();
   const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const searchRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => searchRequest.current?.abort(), []);
 
   // Zustand Store variables
   const {
@@ -29,43 +32,32 @@ export default function ReactDic() {
     setSearchMolBlocks,
   } = useReactDicStore();
 
-  // These mock functions will be connected to the backend API later
-  const handleKeywordSearch = async (keyword: string) => {
+  const runSearch = async (input: string | string[]) => {
+    searchRequest.current?.abort();
+    const request = new AbortController();
+    searchRequest.current = request;
+    setSearchError("");
     setIsSearching(true);
-    setHasSearched(true);
-    setSearchKeyword(keyword);
-    try {
-      const response = await searchReactDicKeyword(keyword);
-      console.log(response);
-      if (response.success) {
-        setSearchResults(response.data);
-      } else {
-        setSearchResults([]);
-      }
-    } catch (error) {
-      console.error("Error fetching keyword search:", error);
-      setSearchResults([]);
-    } finally {
-      setIsSearching(false);
-    }
-  };
 
-  const handleStructureSearch = async (molBlocks: string[]) => {
-    setIsSearching(true);
-    setHasSearched(true);
-    setSearchMolBlocks(molBlocks);
     try {
-      const response = await searchReactDicStructure(molBlocks);
-      if (response.success) {
-        setSearchResults(response.data);
-      } else {
-        setSearchResults([]);
+      const response = typeof input === "string"
+        ? await searchReactDicKeyword(input, request.signal)
+        : await searchReactDicStructure(input, request.signal);
+      if (request.signal.aborted) return;
+      if (!response.success || !Array.isArray(response.data)) {
+        setSearchError(typeof input !== "string" && typeof response.error === "string" && response.error
+          ? response.error : t("result.error"));
+        return;
       }
-    } catch (error) {
-      console.error("Error fetching structure search:", error);
-      setSearchResults([]);
+      setSearchResults(response.data);
+      setHasSearched(true);
+    } catch {
+      if (!request.signal.aborted) setSearchError(t("result.error"));
     } finally {
-      setIsSearching(false);
+      if (searchRequest.current === request) {
+        searchRequest.current = null;
+        setIsSearching(false);
+      }
     }
   };
 
@@ -77,14 +69,22 @@ export default function ReactDic() {
           <BookSearch className="w-8 h-8 text-primary" />
           {t("nav.reactionSearch")}
         </h1>
-        <p className="text-muted-foreground text-lg">
-          Search, explore and analyze chemical reactions from the database
-        </p>
+
       </div>
 
       {/* Main Search Tabs */}
-      <div className="w-full bg-background md: mb-8">
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+      <div className="mb-8 w-full">
+        <Tabs
+          value={activeTab}
+          onValueChange={(tab) => {
+            searchRequest.current?.abort();
+            searchRequest.current = null;
+            setIsSearching(false);
+            setSearchError("");
+            setActiveTab(tab);
+          }}
+          className="w-full"
+        >
           <TabsList className="grid w-full max-w-[400px] grid-cols-2 mx-auto mb-8">
             <TabsTrigger value="keyword" className="flex items-center gap-2">
               <Search className="w-4 h-4" />
@@ -99,7 +99,10 @@ export default function ReactDic() {
           <div className="min-h-[300px]">
             <TabsContent value="keyword" className="mt-0 outline-none">
               <KeywordSearch
-                onSearch={handleKeywordSearch}
+                onSearch={(term) => {
+                  setSearchKeyword(term);
+                  void runSearch(term);
+                }}
                 isLoading={isSearching}
                 initialKeyword={searchKeyword}
               />
@@ -107,7 +110,10 @@ export default function ReactDic() {
 
             <TabsContent value="structure" className="mt-0 outline-none">
               <MolSearch
-                onSearch={handleStructureSearch}
+                onSearch={(blocks) => {
+                  setSearchMolBlocks(blocks);
+                  void runSearch(blocks);
+                }}
                 isLoading={isSearching}
               />
             </TabsContent>
@@ -130,6 +136,10 @@ export default function ReactDic() {
             </div>
           ))}
         </div>
+      ) : searchError ? (
+        <p role="alert" className="rounded-md border bg-muted/30 p-4 text-sm text-muted-foreground">
+          {searchError}
+        </p>
       ) : hasSearched ? (
         <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
           <div className="flex items-center justify-between">
@@ -158,8 +168,6 @@ export default function ReactDic() {
                   key={reaction.id}
                   data={reaction}
                   onClick={() => {
-                    // Optional: handle clicking a reaction
-                    console.log("Clicked reaction", reaction.id);
                     router.push(`/dashboard/reactdic/${reaction.id}`);
                   }}
                 />

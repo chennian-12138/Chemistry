@@ -1,15 +1,5 @@
-import type { RDKitModule } from "@rdkit/rdkit";
-
-/**
- * 前端 WASM 版 RDKit 封装。
- *
- * 仅承载「子结构匹配」这类纯客户端能力，避免一次
- * 前端 -> Node -> Python 的网络往返。反应产物预测 (RunReactants)
- * WASM 版不支持，仍走后端，见 lib/rdkit.ts 的 predictProducts。
- *
- * WASM 资源放在 public/rdkit/ 下，通过动态注入 script 加载，
- * 由 locateFile 指向同目录的 .wasm 文件。
- */
+import type { RDKitModule, JSMol } from "@rdkit/rdkit";
+import { chQueries } from "./ch-queries.mjs";
 
 const RDKIT_SCRIPT_SRC = "/rdkit/RDKit_minimal.js";
 const RDKIT_WASM_SRC = "/rdkit/RDKit_minimal.wasm";
@@ -18,19 +8,8 @@ let rdkitPromise: Promise<RDKitModule> | null = null;
 
 function loadScript(src: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    // 已经注入过则直接复用
-    const existing = document.querySelector<HTMLScriptElement>(
-      `script[src="${src}"]`,
-    );
-    if (existing) {
-      if (typeof window.initRDKitModule === "function") {
-        resolve();
-      } else {
-        existing.addEventListener("load", () => resolve());
-        existing.addEventListener("error", () =>
-          reject(new Error("RDKit 脚本加载失败")),
-        );
-      }
+    if (typeof window.initRDKitModule === "function") {
+      resolve();
       return;
     }
 
@@ -38,7 +17,10 @@ function loadScript(src: string): Promise<void> {
     script.src = src;
     script.async = true;
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error("RDKit 脚本加载失败"));
+    script.onerror = () => {
+      script.remove();
+      reject(new Error("RDKit 脚本加载失败"));
+    };
     document.head.appendChild(script);
   });
 }
@@ -69,107 +51,149 @@ export function getRDKit(): Promise<RDKitModule> {
   return rdkitPromise;
 }
 
-export interface LocalMatchResult {
-  matched: boolean;
-  matchCount: number;
-  /** 所有匹配命中的原子索引（去重，基于重原子，索引与 Kekule 画板对齐） */
-  atomIndices: number[];
-}
+// The bundled MinimalLib exposes these methods in addition to its .d.ts.
+type LocalMol = JSMol & {
+  add_hs_in_place(): boolean;
+  remove_hs_in_place(): boolean;
+};
+type Atom = { z?: number; isotope?: number; impHs?: number; nRad?: number };
+type Query = { descr?: string; val?: number; children?: Query[]; negated?: boolean };
+type Drawing = {
+  atoms: Atom[];
+  bonds: { atoms: [number, number] }[];
+  extensions: { name: string; atomQueries?: Query[]; bondQueries?: Query[] }[];
+};
 
-/**
- * 预处理 Kekule 导出的 V2000 MolBlock：把原子块里的 H 计数字段清零。
- *
- * 背景：Kekule 把"NH2⁻"这类原子的氢数存在 atom.hydrogenCount 属性上，
- * 导出 mol 时写进 V2000 原子行的 H 计数字段（值 = 氢数 + 1）。RDKit 读到
- * 该字段后会设置 NoImplicit 并丢弃氢（NH2⁻ 被解析成 [N-]，氢全部丢失），
- * 导致带 H 计数要求的 SMARTS（如 [N;H2-:3]）无法匹配。清零该字段后
- * RDKit 按价态模型自行补氢，得到正确的 [NH2-]。
- *
- * 显式画出的 H 是独立原子行，不受此处理影响。V3000 不处理（Kekule 不导出）。
- */
-export function normalizeMolBlockForRDKit(molBlock: string): string {
-  const lines = molBlock.split("\n");
-  const countsIdx = lines.findIndex((l) => l.includes("V2000"));
-  if (countsIdx < 0) return molBlock;
-
-  const atomCount = parseInt(lines[countsIdx].slice(0, 3), 10);
-  if (!Number.isFinite(atomCount) || atomCount <= 0) return molBlock;
-
-  for (let i = 0; i < atomCount; i++) {
-    const idx = countsIdx + 1 + i;
-    const line = lines[idx];
-    // V2000 原子行为定宽格式，H 计数字段在 1-based 第 44-46 列
-    if (!line || line.length < 46) continue;
-    lines[idx] = `${line.slice(0, 43)}  0${line.slice(46)}`;
+function hydrogenCount(query: Query): number | undefined {
+  if (!query.descr) return;
+  if (query.descr === "AtomAnd") {
+    return query.children?.map(hydrogenCount).find((count) => count !== undefined);
   }
-  return lines.join("\n");
+  if (!query.negated && ["AtomImplicitHCount", "less_AtomImplicitHCount"].includes(query.descr)) {
+    return query.val;
+  }
+  if (query.negated || !["AtomAtomicNum", "AtomIsotope", "AtomFormalCharge"].includes(query.descr)) {
+    throw new Error("分子包含查询条件，请绘制具体分子。");
+  }
 }
 
-/**
- * 在分子 (MolBlock) 中查找 SMARTS 模式，返回匹配的原子索引。
- *
- * 匹配在 AddHs 后的副本上进行（WASM 版 add_hs 返回 molblock 字符串，
- * 需重新 get_mol），使含显式 [H] 的 SMARTS（如 C([H])#[C;H0]）也能命中。
- * RDKit 的 AddHs 把氢原子追加在原子表末尾、重原子索引保持不变，
- * 因此过滤掉 >= 原原子数的索引后，结果仍与 Kekule 画板高亮对齐。
- */
-export async function matchSmartsLocal(
-  smarts: string,
-  molBlock: string,
-): Promise<LocalMatchResult> {
-  const rdkit = await getRDKit();
+// MDL HCOUNT becomes a query atom. Resolve just this field, preserving the
+// drawing's order, isotope and charge for V2000 and V3000 alike.
+function normalizeDrawing(drawing: Drawing) {
+  const { atoms, bonds, extensions } = drawing;
+  if (!atoms.length) throw new Error("请先在画布上绘制分子。");
+  const queries = extensions.find((ext) => ext.name === "rdkitQueries");
+  if (atoms.some((a) => a.z === 0) || queries?.bondQueries?.some((q) => q.descr)) {
+    throw new Error("分子包含占位原子或查询键，请绘制具体分子。");
+  }
+  if (!queries) return false;
+  const drawnH = atoms.map(() => 0);
+  for (const { atoms: [a, b] } of bonds) {
+    if (atoms[a].z === 1) drawnH[b]++;
+    if (atoms[b].z === 1) drawnH[a]++;
+  }
+  queries.atomQueries?.forEach((query, i) => {
+    if (!query.descr) return;
+    const count = hydrogenCount(query);
+    if (count === undefined) throw new Error("分子包含查询条件，请绘制具体分子。");
+    if (count < drawnH[i]) throw new Error(`第 ${i + 1} 个原子的氢计数小于已绘制的氢原子数。`);
+    atoms[i].impHs = count - drawnH[i];
+    // Sanitizing the unresolved query can assign spurious radicals.
+    delete atoms[i].nRad;
+  });
+  drawing.extensions = extensions.filter((ext) => ext !== queries);
+  return true;
+}
 
-  let mol: ReturnType<RDKitModule["get_mol"]> = null;
-  let molH: ReturnType<RDKitModule["get_mol"]> = null;
-  let qmol: ReturnType<RDKitModule["get_qmol"]> = null;
-
+// RDKit caps recursive matches at 1000 pairs. For the two whole-substrate
+// C–H rules, test the forbidden atom directly so later sites cannot slip
+// through on large targets. Only strip maps and the optional H count.
+function excludedSubstrate(rdkit: RDKitModule, mol: JSMol, smarts: string) {
+  const core = smarts.trim().replace(/:\d+\]/g, "]").replace(/;H[123]\]$/, "]");
+  const forbidden = Object.values(chQueries).find(({ carbon }) => core === `[#1]-[${carbon}]`)?.exclude;
+  if (!forbidden) return false;
+  const atom = rdkit.get_qmol(forbidden);
+  if (!atom) throw new Error("无法检查底物限制。");
   try {
-    mol = rdkit.get_mol(normalizeMolBlockForRDKit(molBlock));
-    qmol = rdkit.get_qmol(smarts);
-
-    if (!mol) {
-      throw new Error("分子结构解析失败");
-    }
-    if (!qmol) {
-      throw new Error("SMARTS 模式无效");
-    }
-
-    const heavyAtomCount: number = JSON.parse(mol.get_json()).molecules?.[0]
-      ?.atoms?.length;
-
-    // 加氢副本；失败（如已达合理价态）时退回原分子
-    let matchSource = mol;
-    const addedMolBlock = mol.add_hs();
-    if (addedMolBlock) {
-      molH = rdkit.get_mol(addedMolBlock);
-      if (molH) matchSource = molH;
-    }
-
-    // 注意：RDKit WASM 零匹配时返回 "{}" 而非 "[]"，直接 flatMap 会崩溃
-    const parsed = JSON.parse(matchSource.get_substruct_matches(qmol) || "[]");
-    const raw = (Array.isArray(parsed) ? parsed : []) as Array<{
-      atoms: number[];
-      bonds: number[];
-    }>;
-
-    const atomIndices = [
-      ...new Set(
-        raw.flatMap((group) =>
-          (group.atoms ?? []).filter((i) => i < heavyAtomCount),
-        ),
-      ),
-    ];
-
-    return {
-      matched: raw.length > 0,
-      matchCount: raw.length,
-      atomIndices,
-    };
+    return Boolean(JSON.parse(mol.get_substruct_match(atom)).atoms?.length);
   } finally {
-    // WASM 对象必须手动释放，否则反复调用会泄漏堆内存
+    atom.delete();
+  }
+}
+
+/** RDKit accepts either a MOL drawing or a SMILES example as the target. */
+export async function matchSmartsLocal(smarts: string, molInput: string) {
+  const rdkit = await getRDKit();
+  const query = rdkit.get_qmol(smarts.trim());
+  if (!query) throw new Error("SMARTS 模式无效，请检查括号、原子和键的写法。");
+  const options = JSON.stringify({ removeHs: false });
+  let mol: LocalMol | null = null;
+  try {
+    // Inspect RDKit's parsed query, including recursive SMARTS. H1 and h1
+    // constrain an atom's H count and must not trigger graph expansion.
+    let expand = false;
+    let stereo = false;
+    const pattern = JSON.parse(query.get_json(), (key, value) => {
+      if (value?.descr === "AtomAtomicNum" && value.val === 1 && !value.negated) expand = true;
+      if (key === "stereo" && value !== "unspecified") stereo = true;
+      return value;
+    });
+    if (!pattern.molecules[0]?.atoms.length || pattern.molecules[0].name) {
+      throw new Error("请填写完整的 SMARTS，检查是否有多余的空格。");
+    }
+    mol = rdkit.get_mol(molInput, options) as LocalMol | null;
+    if (!mol) throw new Error("无法解析分子，请检查原子价态和连接。");
+    const doc = JSON.parse(mol.get_json());
+    const drawing: Drawing = doc.molecules[0];
+    if (normalizeDrawing(drawing)) {
+      const normalized = rdkit.get_mol(JSON.stringify(doc), options) as LocalMol | null;
+      if (!normalized) throw new Error("无法解析氢计数，请检查原子价态。");
+      mol.delete();
+      mol = normalized;
+    }
+    if (expand && smarts.includes("$(") && excludedSubstrate(rdkit, mol, smarts)) {
+      return { matched: false, matchCount: 0, atomIndices: [] };
+    }
+    let indices = drawing.atoms.map((_, i) => i);
+    if (expand) {
+      mol.add_hs_in_place();
+    } else if (drawing.atoms.some((a) => a.z === 1)) {
+      mol.remove_hs_in_place();
+      // Removal preserves order and can keep isotopic or disconnected H.
+      const kept: Drawing = JSON.parse(mol.get_json()).molecules[0];
+      let cursor = 0;
+      indices = kept.atoms.map((atom) => {
+        while (drawing.atoms[cursor]?.z === 1 &&
+          (atom.z !== 1 || atom.isotope !== drawing.atoms[cursor].isotope)) cursor++;
+        return cursor++;
+      });
+    }
+    const matches: { atoms: number[] }[] = JSON.parse(mol.get_substruct_matches(query));
+    if (!Array.isArray(matches) || !matches.length) {
+      return { matched: false, matchCount: 0, atomIndices: [] };
+    }
+    if (stereo) {
+      // MinimalLib's index API ignores chirality. Its library API can verify
+      // the full molecule, but can't disambiguate several candidate sites.
+      const library = new rdkit.SubstructLibrary() as InstanceType<RDKitModule["SubstructLibrary"]> & { delete(): void };
+      try {
+        library.add_mol(mol);
+        if (!library.count_matches(query, true, 1)) return { matched: false, matchCount: 0, atomIndices: [] };
+        if (matches.length > 1) return { matched: true, matchCount: null, atomIndices: [] };
+      } finally {
+        library.delete();
+      }
+    }
+    const highlighted = new Set<number>();
+    for (const { atoms } of matches) {
+      for (const index of atoms) {
+        if (index < indices.length) highlighted.add(indices[index]);
+      }
+    }
+    return { matched: true, matchCount: matches.length, atomIndices: [...highlighted].sort((a, b) => a - b) };
+  } finally {
     mol?.delete();
-    molH?.delete();
-    qmol?.delete();
+    query.delete();
   }
 }
 
@@ -190,27 +214,6 @@ export async function smilesToSvg(
     return mol.get_svg(width, height);
   } catch {
     return "";
-  } finally {
-    mol?.delete();
-  }
-}
-
-/**
- * 将 Kekule 导出的 MolBlock 转为 canonical SMILES。
- * 用于把画板结构交给后端逆合成接口，避免依赖 Kekule 的 OpenBabel 异步模块。
- */
-export async function molBlockToSmiles(
-  molBlock: string,
-): Promise<string | null> {
-  const rdkit = await getRDKit();
-  let mol: ReturnType<RDKitModule["get_mol"]> = null;
-  try {
-    mol = rdkit.get_mol(normalizeMolBlockForRDKit(molBlock));
-    if (!mol) return null;
-    const smiles = mol.get_smiles();
-    return smiles || null;
-  } catch {
-    return null;
   } finally {
     mol?.delete();
   }

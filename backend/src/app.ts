@@ -4,6 +4,7 @@ import path from "node:path";
 import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
 import { auth } from "../lib/auth";
+import { prisma } from "../lib/prisma";
 import reactionsRouter from "./routes/reactions";
 import reviewRouter from "./routes/review";
 import rdkitRouter from "./routes/rdkit";
@@ -34,6 +35,17 @@ app.use(
 );
 
 app.all("/api/auth/{*any}", toNodeHandler(auth));
+
+// 部署探针同时检查应用账号能否访问新正文列和条件表。空库也能通过。
+app.get("/api/health", async (_req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT r.content, r."contentText", r."schemaVersion", c.position
+      FROM reaction r LEFT JOIN reaction_condition c ON c."reactionId" = r.id LIMIT 0`;
+    res.sendStatus(200);
+  } catch {
+    res.sendStatus(503);
+  }
+});
 
 // Mount express json middleware after Better Auth handler
 // or only apply it to routes that don't interact with Better Auth

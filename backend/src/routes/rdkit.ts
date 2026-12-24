@@ -1,43 +1,61 @@
-import { Router } from "express";
-import { matchSmartsPattern, predictProducts } from "../services/rdkit";
+import { Router, type Response } from "express";
+import { matchSmartsPattern, molBlockToSmiles, predictProducts, RDKitServiceError } from "../services/rdkit";
 
 const router = Router();
 
-router.post("/match-smarts", async (req, res) => {
-  console.log("收到请求:", req.body);
-  const { smarts, molBlock } = req.body;
+function sendFailure(res: Response, error: unknown) {
+  if (error instanceof RDKitServiceError) {
+    return res.status(error.status).json({ success: false, error: error.message });
+  }
+  console.error("RDKit 请求处理失败", error);
+  return res.status(500).json({ success: false, error: "化学计算失败，请稍后重试。" });
+}
 
-  if (!smarts || !molBlock) {
-    return res.status(400).json({ error: "缺少 smarts 或 molBlock 参数" });
+router.post("/match-smarts", async (req, res) => {
+  const { smarts, molBlock } = req.body ?? {};
+  if (typeof smarts !== "string" || !smarts.trim() || typeof molBlock !== "string" || !molBlock.trim()) {
+    return res.status(400).json({ success: false, error: "请提供 SMARTS 模式和分子结构。" });
   }
 
   try {
-    const result = await matchSmartsPattern(smarts, molBlock);
-    return res.json({
-      success: true,
-      data: result,
-    });
-  } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.json({ success: true, data: await matchSmartsPattern(smarts, molBlock) });
+  } catch (error) {
+    return sendFailure(res, error);
   }
 });
 
 router.post("/predict-products", async (req, res) => {
-  const { smart, mols } = req.body;
-
-  if (!smart || !mols || !Array.isArray(mols)) {
-    return res.status(400).json({ error: "缺少 smart 或 mols 参数" });
+  const { smart, mols, molBlocks } = req.body ?? {};
+  const structures = molBlocks ?? mols;
+  if (
+    typeof smart !== "string" || !smart.trim() ||
+    (mols !== undefined && molBlocks !== undefined) ||
+    !Array.isArray(structures) || structures.some((value) => typeof value !== "string")
+  ) {
+    return res.status(400).json({ success: false, error: "请提供反应 SMARTS 和反应物结构列表。" });
   }
 
   try {
-    const result = await predictProducts(smart, mols);
-    return res.json({
-      success: true,
-      data: result,
-    });
-  } catch (error: any) {
-    console.error("反应预测失败:", error);
-    return res.status(500).json({ error: error.message });
+    const data = await predictProducts(
+      smart,
+      molBlocks === undefined ? { smilesList: structures } : { molBlocks: structures },
+    );
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendFailure(res, error);
+  }
+});
+
+router.post("/molblock-to-smiles", async (req, res) => {
+  const { molBlock } = req.body ?? {};
+  if (typeof molBlock !== "string" || !molBlock.trim()) {
+    return res.status(400).json({ success: false, error: "请提供分子结构。" });
+  }
+
+  try {
+    return res.json({ success: true, data: await molBlockToSmiles(molBlock) });
+  } catch (error) {
+    return sendFailure(res, error);
   }
 });
 

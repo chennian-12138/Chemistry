@@ -4,6 +4,8 @@ import { prisma } from "../../lib/prisma";
 import { auth } from "../../lib/auth";
 import { sendMail, renderOtpEmail } from "../../lib/mailer";
 
+import { FEATURE_TYPES, featureTrend } from "../services/statistics";
+
 const router = Router();
 
 // 统一从请求里取当前登录用户
@@ -15,14 +17,6 @@ async function getUserId(req: any): Promise<string | null> {
 }
 
 // ========== 使用情况统计（个人维度，按 4 大主功能） ==========
-// 4 大主功能对应 BrowsingHistory.type 的枚举值，顺序固定用于前端配色/排列
-const FEATURE_TYPES = [
-  "AI_CHAT",
-  "RETRO_SYNTHESIS",
-  "REACTDIC",
-  "PAPER",
-] as const;
-
 // 把 prisma.groupBy(by:["type"]) 的结果压成 { type: count } 映射
 function countByType(
   groups: { type: string; _count: { type: number } }[],
@@ -37,34 +31,11 @@ router.get("/stats", async (req, res) => {
     const userId = await getUserId(req);
     if (!userId) return res.status(401).json({ error: "请先登录" });
 
-    // 生成最近 6 个月的月份区间
-    const months: { name: string; start: Date; end: Date }[] = [];
-    const cursor = new Date();
-    cursor.setMonth(cursor.getMonth() - 5);
-    cursor.setDate(1);
-    cursor.setHours(0, 0, 0, 0);
-    for (let i = 0; i < 6; i++) {
-      months.push({
-        name: `${cursor.getMonth() + 1}月`,
-        start: new Date(cursor),
-        end: new Date(
-          cursor.getFullYear(),
-          cursor.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        ),
-      });
-      cursor.setMonth(cursor.getMonth() + 1);
-    }
-
     // 近 30 天区间（用于指标卡的增量）
     const since30 = new Date();
     since30.setDate(since30.getDate() - 30);
 
-    const [totalGroups, recentGroups, monthlyGroups] = await Promise.all([
+    const [totalGroups, recentGroups, trend] = await Promise.all([
       // 各功能累计（注意：因 upsert 去重，实为「访问过的不同资源数」）
       prisma.browsingHistory.groupBy({
         by: ["type"],
@@ -77,21 +48,11 @@ router.get("/stats", async (req, res) => {
         where: { userId, createdAt: { gte: since30 } },
         _count: { type: true },
       }),
-      // 近 6 个月，每月按功能分组
-      Promise.all(
-        months.map((m) =>
-          prisma.browsingHistory.groupBy({
-            by: ["type"],
-            where: { userId, createdAt: { gte: m.start, lte: m.end } },
-            _count: { type: true },
-          }),
-        ),
-      ),
+      featureTrend(userId),
     ]);
 
     const totalMap = countByType(totalGroups);
     const recentMap = countByType(recentGroups);
-    const monthlyMaps = monthlyGroups.map(countByType);
 
     res.json({
       success: true,
@@ -103,12 +64,7 @@ router.get("/stats", async (req, res) => {
           recent: recentMap[type] ?? 0,
         })),
         // 分层堆叠面积图：每月一行，各功能一列
-        trend: months.map((m, i) => {
-          const map = monthlyMaps[i] ?? {};
-          const row: Record<string, string | number> = { name: m.name };
-          for (const type of FEATURE_TYPES) row[type] = map[type] ?? 0;
-          return row;
-        }),
+        trend,
       },
     });
   } catch (error: any) {

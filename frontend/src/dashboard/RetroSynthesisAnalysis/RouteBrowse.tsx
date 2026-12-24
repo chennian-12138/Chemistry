@@ -1,14 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import type { ComposerRef } from "hcqr.js";
 import {
   listRetroRoutes,
   searchRetroRoutes,
   deleteRetroRoute,
 } from "@/lib/api";
 import { useSession } from "@/lib/auth-client";
-import { molBlockToSmiles } from "@/lib/rdkit-wasm";
+import { molBlockToSmiles } from "@/lib/rdkit";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -20,14 +21,17 @@ import {
 import MolImg from "./MolImg";
 import { useI18n } from "@/src/i18n/language-provider";
 
-const Composer = dynamic(() => import("@/components/kekule-react/composer"), {
-  ssr: false,
-  loading: () => (
-    <div className="w-full h-full flex items-center justify-center bg-muted/20 animate-pulse rounded-md border text-muted-foreground">
-      加载分子编辑器…
-    </div>
-  ),
-});
+const Composer = dynamic(
+  () => import("hcqr.js").then((mod) => mod.Composer),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="w-full h-full flex items-center justify-center bg-muted/20 animate-pulse rounded-md border text-muted-foreground">
+        加载分子编辑器…
+      </div>
+    ),
+  },
+);
 
 interface RouteCard {
   id: string;
@@ -60,6 +64,7 @@ export default function RouteBrowse() {
   // 结构搜索
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMol, setSearchMol] = useState("");
+  const composer = useRef<ComposerRef>(null);
   const [searchMode, setSearchMode] = useState<"substructure" | "exact">(
     "substructure",
   );
@@ -88,11 +93,12 @@ export default function RouteBrowse() {
   }, [load, isSearchResult]);
 
   const doSearch = async () => {
-    if (!searchMol) return;
     setSearching(true);
     setMsg(null);
     try {
-      const smiles = await molBlockToSmiles(searchMol);
+      const currentMol = await composer.current?.getMolfile();
+      if (!currentMol) return;
+      const smiles = await molBlockToSmiles(currentMol);
       if (!smiles) {
         setMsg(t("retro.parseFailed"));
         return;
@@ -113,7 +119,17 @@ export default function RouteBrowse() {
 
   const clearSearch = () => {
     setIsSearchResult(false);
+    setSearchMol("");
     setSearchOpen(false);
+  };
+
+  const toggleSearch = () => {
+    if (searchOpen) {
+      // Collapsing unmounts the Composer. Drop its exported structure as well,
+      // otherwise the next empty canvas can still submit the old molecule.
+      setSearchMol("");
+    }
+    setSearchOpen(!searchOpen);
   };
 
   const del = async (id: string) => {
@@ -165,7 +181,7 @@ export default function RouteBrowse() {
           <Button
             variant={searchOpen ? "default" : "outline"}
             size="sm"
-            onClick={() => setSearchOpen((v) => !v)}
+            onClick={toggleSearch}
           >
             {t("rb.structureSearch")}
           </Button>
@@ -180,6 +196,7 @@ export default function RouteBrowse() {
         <div className="mb-5 rounded-xl border bg-white p-4">
           <div className="h-[340px] w-full bg-white rounded-lg border overflow-hidden">
             <Composer
+              ref={composer}
               className="w-full h-full"
               exportFormat="molblock"
               onChange={(val) => setSearchMol(val)}

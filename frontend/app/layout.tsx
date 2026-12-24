@@ -1,20 +1,13 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { GeistSans } from "geist/font/sans";
+import { GeistMono } from "geist/font/mono";
 import "./globals.css";
 import "katex/dist/katex.min.css";
+import "hcqr.js/style.css";
+import { RenderThemeProvider } from "hcqr.js/theme";
 import { ThemeProvider } from "@/src/dashboard/layout/navbar/theme-provider"
 import { LanguageProvider } from "@/src/i18n/language-provider"
 import { Toaster } from "@/components/ui/sonner"
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const metadata: Metadata = {
   title: "有机词典",
@@ -27,10 +20,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ch" suppressHydrationWarning>
+    <html lang="zh-CN" suppressHydrationWarning>
       <head/>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
+        className={`${GeistSans.variable} ${GeistMono.variable} antialiased`}
       >
         <LanguageProvider>
           <ThemeProvider
@@ -41,7 +34,9 @@ export default function RootLayout({
               disableTransitionOnChange
               storageKey="theme-light"
             >
-            {children}
+            <RenderThemeProvider storageKey="hcqr-render-v1">
+              {children}
+            </RenderThemeProvider>
             <Toaster />
           </ThemeProvider>
         </LanguageProvider>

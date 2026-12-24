@@ -13,15 +13,12 @@ RunReactants 是 RDKit 原生能力，前端 WASM 不具备，故必须在此服
 
 import re
 import threading
+import time
 
 from rdkit import Chem
 from rdkit.Chem import AllChem
-from rdkit import RDLogger
-
 from db import get_conn
-
-# 关闭 RDKit 的告警噪声（模板套用会产生大量 sanitize 警告）
-RDLogger.DisableLog("rdApp.*")
+from rdkit_utils import _clean_product, _read_smarts, matches_template
 
 # molecule_role.role 取值
 _ROLE_REACTANT = "反应物"
@@ -31,6 +28,9 @@ _ROLE_PRODUCT = "产物"
 # 缓存已解析的模板；懒加载 + 双检锁，避免并发重复解析。
 _templates = None  # list[dict]: {id, name, smarts, rxn, pattern}
 _templates_lock = threading.Lock()
+_revision = None
+_next_check = 0.0
+_CHECK_INTERVAL = 15
 
 
 def _order_key(name: str) -> int:
@@ -51,35 +51,33 @@ def _build_retro_smarts(form, reactants, products):
         lhs, rhs = reactants, products
     else:
         lhs, rhs = products, reactants
+        if len(products) > 1:
+            # expand_one accepts a single target. Only omit byproducts when a
+            # single product retains the complete mapped heavy-atom skeleton.
+            inputs = [Chem.MolFromSmarts(s) for s in reactants]
+            outputs = [Chem.MolFromSmarts(s) for s in products]
+            if any(m is None for m in inputs + outputs):
+                return None
+            skeleton = {atom.GetAtomMapNum() for m in inputs for atom in m.GetAtoms()
+                        if atom.GetAtomicNum() != 1}
+            if not skeleton or 0 in skeleton:
+                return None
+            lhs = [s for s, mol in zip(products, outputs) if skeleton.issubset(
+                {a.GetAtomMapNum() for a in mol.GetAtoms()}
+            )]
+            if len(lhs) != 1:
+                return None
     if not lhs or not rhs:
         return None
     return f'{".".join(lhs)}>>{".".join(rhs)}'
 
 
-def _load_from_db():
-    """从数据库读取 status=APPROVED 的反应并编译成逆合成模板列表。"""
-    try:
-        with get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT r.id, r.name, r.form, mr.role, mr.name, mr.smarts
-                    FROM reaction r
-                    JOIN reaction_pattern rp ON rp."reactionId" = r.id
-                    JOIN molecule_role mr ON mr."patternId" = rp.id
-                    WHERE r.status = 'APPROVED'
-                    """
-                )
-                rows = cur.fetchall()
-    except Exception as e:
-        print(f"[retro] 从数据库加载模板失败: {e}")
-        return []
-
-    # 按反应聚合各分子模式
-    grouped = {}  # rid -> {name, form, reactants:[(idx,smarts)], products:[...]}
-    for rid, rname, form, role, mname, smarts in rows:
+def _compile_templates(rows):
+    # A single reaction entry can contain several independent alternatives.
+    grouped = {}
+    for rid, pid, rname, form, role, mname, smarts in rows:
         g = grouped.setdefault(
-            rid, {"name": rname, "form": form, "reactants": [], "products": []}
+            (rid, pid), {"name": rname, "form": form, "reactants": [], "products": []}
         )
         s = (smarts or "").strip()
         if not s:
@@ -91,32 +89,27 @@ def _load_from_db():
 
     loaded = []
     skipped = 0
-    for rid, g in grouped.items():
+    for (rid, pid), g in grouped.items():
         reactants = [s for _, s in sorted(g["reactants"])]
         products = [s for _, s in sorted(g["products"])]
-        smarts = _build_retro_smarts(g["form"], reactants, products)
-        if not smarts:
-            skipped += 1
-            continue
         try:
-            rxn = AllChem.ReactionFromSmarts(smarts)
-            if rxn is None:
+            smarts = _build_retro_smarts(g["form"], reactants, products)
+            rxn = AllChem.ReactionFromSmarts(smarts) if smarts else None
+            if (rxn is None or rxn.GetNumReactantTemplates() != 1
+                    or not rxn.GetNumProductTemplates() or rxn.Validate(silent=True)[1]):
                 skipped += 1
                 continue
-            rxn.Initialize()
-            # 逆合成模板加载为 ChemicalReaction 后，LHS(产物) 成为“反应物模板”，
-            # 即用于匹配目标分子的模式。
-            pattern = (
-                rxn.GetReactantTemplate(0)
-                if rxn.GetNumReactantTemplates() > 0
-                else None
-            )
-        except Exception:
+            rxn.GetSubstructParams().useChirality = True
+            rxn.Initialize(silent=True)
+            pattern = rxn.GetReactantTemplate(0)
+            expand = Chem.HasQueryHs(pattern)[0]
+        except (ValueError, RuntimeError):
             skipped += 1
             continue
-        loaded.append(
-            {"id": rid, "name": g["name"], "smarts": smarts, "rxn": rxn, "pattern": pattern}
-        )
+        loaded.append({
+            "id": rid, "pattern_id": pid, "name": g["name"], "smarts": smarts,
+            "rxn": rxn, "pattern": pattern, "expand": expand,
+        })
 
     print(
         f"[retro] 已从数据库加载 {len(loaded)} 条模板"
@@ -125,23 +118,45 @@ def _load_from_db():
     return loaded
 
 
-def _load_templates():
-    global _templates
-    if _templates is not None:
+def _load_templates(force=False):
+    global _templates, _revision, _next_check
+    if not force and _templates is not None and time.monotonic() < _next_check:
         return _templates
     with _templates_lock:
-        if _templates is not None:
+        if not force and _templates is not None and time.monotonic() < _next_check:
             return _templates
-        _templates = _load_from_db()
+        # A failed read must not poison the cache with an empty list. Check the
+        # approved set lazily per worker instead of reloading on every approval.
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT COUNT(*), MAX("updatedAt") FROM reaction
+                           WHERE status = 'APPROVED'""")
+            revision = cur.fetchone()
+            refresh = force or _templates is None or revision != _revision
+            if refresh:
+                cur.execute("""
+                    SELECT r.id, rp.id, r.name, r.form, mr.role, mr.name, mr.smarts
+                    FROM reaction r
+                    JOIN reaction_pattern rp ON rp."reactionId" = r.id
+                    JOIN molecule_role mr ON mr."patternId" = rp.id
+                    LEFT JOIN (
+                        SELECT link."A" AS id
+                        FROM "_ReactionToReactionTag" link
+                        JOIN reaction_tag tag ON link."B" = tag.id
+                        WHERE tag.name = '演示路线'
+                    ) priority ON priority.id = r.id
+                    WHERE r.status = 'APPROVED' AND mr.role IN ('反应物', '产物')
+                    ORDER BY (priority.id IS NOT NULL) DESC, r.id, rp.id, mr.id
+                """)
+                rows = cur.fetchall()
+        if refresh:
+            _templates = _compile_templates(rows)
+            _revision = revision
+        _next_check = time.monotonic() + _CHECK_INTERVAL
         return _templates
 
 
 def reload_templates() -> int:
-    """清空缓存并重新从数据库加载（审核通过新反应后热刷用）。返回最新模板数。"""
-    global _templates
-    with _templates_lock:
-        _templates = None
-    return template_count()
+    return len(_load_templates(force=True))
 
 
 def template_count() -> int:
@@ -161,28 +176,24 @@ def expand_one(smiles: str, max_results: int = 25) -> dict:
     每个 precursorSet 代表一种“断键方法”及其给出的上一步分子。
     """
     target = Chem.MolFromSmiles(smiles)
-    if target is None:
+    if target is None or not target.GetNumAtoms():
         return {"error": "无效的 SMILES", "target": smiles, "precursorSets": [], "count": 0}
 
     target_canon = Chem.MolToSmiles(target)
     templates = _load_templates()
 
     results = []
-    seen = set()  # 去重键: (templateName, frozenset(precursors))
-
+    seen = set()
+    expanded = None
     for t in templates:
-        pattern = t["pattern"]
-        # 子结构预筛：产物模式匹配不上就跳过，避免无谓的 RunReactants。
-        if pattern is not None:
-            try:
-                if not target.HasSubstructMatch(pattern):
-                    continue
-            except Exception:
-                continue
-
+        if t["expand"] and expanded is None:
+            expanded = Chem.AddHs(target)
+        mol = expanded if t["expand"] else target
         try:
-            outcomes = t["rxn"].RunReactants((target,))
-        except Exception:
+            if not matches_template(mol, t["pattern"]):
+                continue
+            outcomes = t["rxn"].RunReactants((mol,))
+        except (ValueError, RuntimeError):
             continue
 
         for outcome in outcomes:
@@ -190,8 +201,10 @@ def expand_one(smiles: str, max_results: int = 25) -> dict:
             ok = True
             for pmol in outcome:
                 try:
-                    Chem.SanitizeMol(pmol)
-                    smi = Chem.MolToSmiles(pmol)
+                    pmol = _clean_product(pmol, t["expand"])
+                    if any(not atom.GetAtomicNum() for atom in pmol.GetAtoms()):
+                        raise ValueError("unresolved precursor atom")
+                    smi = Chem.MolToSmiles(Chem.RemoveHs(pmol))
                 except Exception:
                     ok = False
                     break
@@ -206,14 +219,15 @@ def expand_one(smiles: str, max_results: int = 25) -> dict:
             if len(precursors) == 1 and precursors[0] == target_canon:
                 continue
 
-            key = (t["name"], frozenset(precursors))
+            key = (t["id"], tuple(sorted(precursors)))
             if key in seen:
                 continue
             seen.add(key)
 
             results.append(
                 {
-                    "templateId": t["name"],
+                    "templateId": t["pattern_id"],
+                    "reactionId": t["id"],
                     "templateName": t["name"],
                     "templateSmarts": t["smarts"],
                     "precursors": precursors,
@@ -234,16 +248,14 @@ def match_molecules(query: str, mode: str, candidates: list) -> list:
     mode: "exact"(canonical SMILES 相等) | "substructure"(子结构包含)
     query: SMILES 或 SMARTS。
     """
-    # 子结构模式优先按 SMARTS 解析，退回 SMILES；精确模式用 canonical SMILES 比较
-    qmol = Chem.MolFromSmarts(query) or Chem.MolFromSmiles(query)
-    if qmol is None:
-        return []
-
-    q_canon = None
     if mode == "exact":
-        qm = Chem.MolFromSmiles(query)
-        q_canon = Chem.MolToSmiles(qm) if qm is not None else None
-        if q_canon is None:
+        q_canon = canonical_smiles(query)
+        if not q_canon:
+            return []
+    else:
+        try:
+            qmol, expand = _read_smarts(query)
+        except ValueError:
             return []
 
     matched = []
@@ -260,7 +272,7 @@ def match_molecules(query: str, mode: str, candidates: list) -> list:
                 if Chem.MolToSmiles(m) == q_canon:
                     matched.append(cid)
             else:
-                if m.HasSubstructMatch(qmol):
+                if matches_template(Chem.AddHs(m) if expand else m, qmol):
                     matched.append(cid)
         except Exception:
             continue

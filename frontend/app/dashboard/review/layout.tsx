@@ -24,7 +24,7 @@ export default function ReviewLayout({
   }, [session, isPending, router]);
 
   if (isPending || !session) {
-    return <div>Loading...</div>; // Or a better loading state
+    return <div role="status" className="p-6 text-sm text-muted-foreground">正在加载…</div>;
   }
 
   const user = session?.user as unknown as { role?: string };

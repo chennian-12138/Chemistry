@@ -1,5 +1,10 @@
 import { Router } from "express";
 import { prisma } from "../../lib/prisma";
+import {
+  ensureChineseGloss,
+  hasChinese,
+  resolveStoredMeaning,
+} from "../../lib/wordGloss";
 
 /**
  * 文献生词同步中转。
@@ -22,6 +27,8 @@ const router = Router();
 
 const MAX_ENTRIES_PER_PUSH = 200;
 const MAX_PULL = 500;
+// pull 懒回填的上限：只处理本次返回且缺中文的前 N 条，避免一次取词拖太久
+const PULL_GLOSS_MAX = 60;
 
 /** 与服务端、App 一致的字段长度上限，防止一条脏数据把卡片撑爆。 */
 const LIMITS = {
@@ -93,6 +100,58 @@ function mergeMulti(existing: string, incoming: string, sep: string): string {
   return parts.join(sep);
 }
 
+/** push 归一化后的单条投递内容 */
+interface IncomingWord {
+  meaning: string;
+  phonetic: string;
+  example: string;
+  phrases: string;
+  sourceRef: string;
+  contextSentence: string;
+}
+
+/**
+ * 为「还没有中文释义」的行生成中文并持久化，返回 wordKey -> 中文释义。
+ *
+ * 只处理传进来的行（pull 时即本次要返回的那批），不做全表扫描；
+ * 数量与耗时都由 ensureChineseGloss 内部兜住。任何失败都不抛异常。
+ */
+async function backfillGlosses(
+  rows: { wordKey: string; word: string; meaning: string; example: string }[],
+): Promise<Map<string, string>> {
+  const candidates = rows.filter(
+    (row) => !hasChinese(row.meaning) && (row.word || row.meaning || row.example),
+  );
+  if (candidates.length === 0) return new Map<string, string>();
+
+  const glosses = await ensureChineseGloss(
+    candidates.map((row) => ({
+      word: row.word,
+      meaning: row.meaning,
+      hint: row.example,
+    })),
+    { maxEntries: PULL_GLOSS_MAX },
+  );
+
+  for (const row of candidates) {
+    const gloss = glosses.get(row.wordKey);
+    if (!gloss) continue;
+    try {
+      await prisma.syncWord.update({
+        where: { wordKey: row.wordKey },
+        data: { meaning: gloss },
+      });
+    } catch (err) {
+      // 行可能已被 ack 删除，忽略即可
+      console.warn(
+        "[wordsync] 回填中文释义失败:",
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+  return glosses;
+}
+
 // ========== 插件投递 ==========
 router.post("/push", async (req: any, res: any) => {
   if (!authorize(req, res)) return;
@@ -112,8 +171,13 @@ router.post("/push", async (req: any, res: any) => {
   const batchSource = normalizeText(body.sourceRef, LIMITS.sourceRef);
   const bookName = normalizeText(body.bookName, 60);
 
-  let added = 0;
-  let updated = 0;
+  // 第一阶段：归一化 + 读出已有行（只读，不改动）
+  const prepared: {
+    word: string;
+    wordKey: string;
+    incoming: IncomingWord;
+    existing: Awaited<ReturnType<typeof prisma.syncWord.findUnique>>;
+  }[] = [];
   let rejected = 0;
 
   for (const raw of entries) {
@@ -123,35 +187,87 @@ router.post("/push", async (req: any, res: any) => {
       continue;
     }
     const wordKey = wordKeyOf(word);
-    const incoming = {
+    const incoming: IncomingWord = {
       meaning: normalizeText(raw?.meaning, LIMITS.meaning),
       phonetic: normalizeText(raw?.phonetic, LIMITS.phonetic),
       example: normalizeText(raw?.example, LIMITS.example),
       phrases: normalizeText(raw?.phrases, LIMITS.phrases),
       sourceRef: normalizeText(raw?.sourceRef, LIMITS.sourceRef) || batchSource,
-      contextSentence: normalizeText(raw?.contextSentence, LIMITS.contextSentence),
+      contextSentence: normalizeText(
+        raw?.contextSentence,
+        LIMITS.contextSentence,
+      ),
     };
-
     const existing = await prisma.syncWord.findUnique({ where: { wordKey } });
+    prepared.push({ word, wordKey, incoming, existing });
+  }
+
+  // 第二阶段：只给「入库后仍没有中文释义」的词生成中文，一次请求覆盖多条。
+  // 已有非空释义（无论中英）的行跳过，避免无谓调用；也绝不覆盖该释义。
+  const needGloss = prepared.filter(
+    (item) =>
+      !item.existing?.meaning &&
+      !hasChinese(item.incoming.meaning) &&
+      (item.word || item.incoming.meaning || item.incoming.example),
+  );
+  const glosses =
+    needGloss.length > 0
+      ? await ensureChineseGloss(
+          needGloss.map((item) => ({
+            word: item.word,
+            meaning: item.incoming.meaning,
+            hint: item.incoming.example,
+          })),
+        )
+      : new Map<string, string>();
+
+  // 第三阶段：按原有合并语义写入（补空字段 + 累积，gloss 只补空位）
+  let added = 0;
+  let updated = 0;
+  // 同一批里可能出现重复词：第一次写完后要重新读一次，否则第二次 create 会撞唯一键
+  const handled = new Set<string>();
+
+  for (const item of prepared) {
+    let existing = item.existing;
+    if (handled.has(item.wordKey)) {
+      existing = await prisma.syncWord.findUnique({
+        where: { wordKey: item.wordKey },
+      });
+    }
+    handled.add(item.wordKey);
+
+    const gloss = glosses.get(item.wordKey) || "";
+    const meaning = resolveStoredMeaning(
+      existing?.meaning || "",
+      item.incoming.meaning,
+      gloss,
+    );
+
     if (!existing) {
       await prisma.syncWord.create({
-        data: { wordKey, word, ...incoming, bookName },
+        data: {
+          wordKey: item.wordKey,
+          word: item.word,
+          ...item.incoming,
+          meaning,
+          bookName,
+        },
       });
       added += 1;
     } else {
       // 补空字段 + 原句/来源累积：同一个词从第二篇论文推来时，
       // 新的原句要留着，旧的非空字段不能被空值覆盖。
       await prisma.syncWord.update({
-        where: { wordKey },
+        where: { wordKey: item.wordKey },
         data: {
-          meaning: existing.meaning || incoming.meaning,
-          phonetic: existing.phonetic || incoming.phonetic,
-          example: existing.example || incoming.example,
-          phrases: existing.phrases || incoming.phrases,
-          sourceRef: mergeMulti(existing.sourceRef, incoming.sourceRef, " · "),
+          meaning,
+          phonetic: existing.phonetic || item.incoming.phonetic,
+          example: existing.example || item.incoming.example,
+          phrases: existing.phrases || item.incoming.phrases,
+          sourceRef: mergeMulti(existing.sourceRef, item.incoming.sourceRef, " · "),
           contextSentence: mergeMulti(
             existing.contextSentence,
-            incoming.contextSentence,
+            item.incoming.contextSentence,
             "\n\n",
           ),
           bookName: existing.bookName || bookName,
@@ -175,6 +291,10 @@ router.get("/pull", async (req: any, res: any) => {
   });
   const total = await prisma.syncWord.count();
 
+  // 懒回填：历史遗留的英文释义在取词时补中文并落库，下次 pull 就是好的。
+  // 只处理本次返回、且缺中文的前 PULL_GLOSS_MAX 条，失败静默保留原样。
+  const glosses = await backfillGlosses(rows);
+
   return res.json({
     ok: true,
     version: 1,
@@ -182,7 +302,7 @@ router.get("/pull", async (req: any, res: any) => {
     total,
     entries: rows.map((row) => ({
       word: row.word,
-      meaning: row.meaning,
+      meaning: glosses.get(row.wordKey) || row.meaning,
       phonetic: row.phonetic,
       example: row.example,
       phrases: row.phrases,

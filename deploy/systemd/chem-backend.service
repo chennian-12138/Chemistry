@@ -4,6 +4,7 @@ After=network.target postgresql.service
 
 [Service]
 Type=simple
+Environment=NODE_ENV=production
 EnvironmentFile=/www/chemistry.env
 WorkingDirectory=/www/wwwroot/current/backend
 ExecStart=/www/wwwroot/current/backend/node_modules/.bin/tsx src/app.ts

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { useI18n } from "@/src/i18n/language-provider";
-import Viewer from "@/components/kekule-react/viewer";
+import { Viewer } from "hcqr.js";
 import {
   Card,
   CardContent,
@@ -83,7 +83,7 @@ const ReactionCard: React.FC<ReactionCardProps> = ({ data, onClick }) => {
           {isHovered ? (
             // 状态 A: 鼠标悬停，加载 Viewer (带简单的淡入动画)
             <div className="w-full h-full animate-in fade-in zoom-in-95 duration-300">
-              <Viewer value={data.structureData} />
+              <Viewer lazy value={data.structureData} />
             </div>
           ) : (
             // 状态 B: 默认状态，显示轻量级占位界面

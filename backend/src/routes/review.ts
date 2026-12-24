@@ -1,7 +1,12 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
+import { Prisma } from "../../generated/prisma/client";
 import { prisma } from "../../lib/prisma";
 import { auth } from "../../lib/auth";
 import { requireAdmin } from "../../lib/guard";
+import { ensureReactionDoc } from "../../lib/reaction-doc";
+import { conditionRowsToEntries } from "../../lib/reaction-conditions";
+
+import { reactionStatusCounts } from "../services/statistics";
 
 const router = Router();
 
@@ -15,6 +20,10 @@ const router = Router();
  * 前端 SMARTSModuleData 的 onChange 会自动把对应 validated / reactionPredictValidated
  * 置为 false，仍会要求重新校验。
  */
+function entryConditions(entry: any) {
+  return conditionRowsToEntries(entry?.conditions);
+}
+
 function toEditableSmartsPattern(pattern: any) {
   const molecule = (m: any) => ({
     smarts: m.smarts,
@@ -92,6 +101,7 @@ router.get("/rejected", async (req, res) => {
             descriptions: true, // 描述文本
           },
         },
+        conditions: { orderBy: { position: "asc" } },
       },
       orderBy: {
         createdAt: "desc",
@@ -112,7 +122,11 @@ router.get("/rejected", async (req, res) => {
           mechanismType: entry.mechanismType,
           form: entry.form,
           tags: entry.tags.map((t: any) => t.name).join(", "),
+          conditions: entryConditions(entry),
         },
+        // v3 正文（整篇文档）；v2 / 旧数据在这里组装，前端只认 content。
+        content: ensureReactionDoc(entry.content, entry.sections),
+        schemaVersion: 3,
         // 把 patterns 转换成 smartsPatterns 格式（并恢复已校验状态）
         smartsPatterns: entry.patterns.map(toEditableSmartsPattern),
         // 描述小节
@@ -149,12 +163,12 @@ router.get("/list", async (req, res) => {
     if (!userId) return;
 
     const entries = await prisma.reaction.findMany({
-      include: {
-        author: {
-          select: { name: true, email: true },
-        },
+      select: {
+        id: true, name: true, status: true, createdAt: true, updatedAt: true,
+        mechanismType: true, form: true,
+        author: { select: { name: true, email: true } },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
     });
 
     // 简化返回，只给列表需要的数据
@@ -164,6 +178,7 @@ router.get("/list", async (req, res) => {
       uploadedBy: entry.author?.name || entry.author?.email || "未知",
       status: entry.status,
       createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
       mechanismType: entry.mechanismType,
       form: entry.form,
     }));
@@ -181,42 +196,46 @@ router.get("/stats", async (req, res) => {
     const userId = await requireAdmin(req, res);
     if (!userId) return;
 
-    const [pending, approved, rejected, total, reviews] = await Promise.all([
-      prisma.reaction.count({ where: { status: "PENDING" } }),
-      prisma.reaction.count({ where: { status: "APPROVED" } }),
-      prisma.reaction.count({ where: { status: "REJECTED" } }),
-      prisma.reaction.count(),
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const day = new Date(today);
+      day.setDate(day.getDate() + i - 6);
+      return day;
+    });
+    const tomorrow = new Date(today);
+    tomorrow.setDate(today.getDate() + 1);
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const [status, daily, reviews] = await Promise.all([
+      reactionStatusCounts(),
+      // Prisma stores UTC timestamps. Group in the same zone as the date labels.
+      prisma.$queryRaw<{ day: string; count: number }[]>`
+        SELECT to_char("createdAt" AT TIME ZONE 'UTC' AT TIME ZONE ${zone}, 'FMMM/FMDD') AS day,
+               count(*)::int AS count
+        FROM "review"
+        WHERE "createdAt" >= ${days[0]} AND "createdAt" < ${tomorrow}
+        GROUP BY 1
+      `,
       prisma.review.findMany({
-        include: {
-          reaction: { select: { name: true, status: true } },
+        select: {
+          id: true, status: true, comment: true, createdAt: true,
+          reaction: { select: { name: true } },
           reviewer: { select: { name: true, email: true } },
         },
         orderBy: { createdAt: "desc" },
         take: 50,
       }),
     ]);
-
-    // 近 7 天每天审核量
-    const since7d: { name: string; count: number }[] = [];
-    for (let i = 6; i >= 0; i--) {
-      const dayStart = new Date();
-      dayStart.setDate(dayStart.getDate() - i);
-      dayStart.setHours(0, 0, 0, 0);
-      const dayEnd = new Date(dayStart);
-      dayEnd.setHours(23, 59, 59, 999);
-      const count = await prisma.review.count({
-        where: { createdAt: { gte: dayStart, lte: dayEnd } },
-      });
-      since7d.push({
-        name: `${dayStart.getMonth() + 1}/${dayStart.getDate()}`,
-        count,
-      });
-    }
+    const byDay = new Map(daily.map((row) => [row.day, row.count]));
+    const since7d = days.map((day) => {
+      const name = `${day.getMonth() + 1}/${day.getDate()}`;
+      return { name, count: byDay.get(name) ?? 0 };
+    });
 
     res.json({
       success: true,
       data: {
-        status: { pending, approved, rejected, total },
+        status,
         recentReviews: reviews.map((r) => ({
           id: r.id,
           status: r.status,
@@ -234,19 +253,38 @@ router.get("/stats", async (req, res) => {
   }
 });
 
+// Optionally match the version the reviewer saw in the same write that changes it.
+function reviewTarget(req: Request, res: Response) {
+  const { version } = req.query;
+  const id = req.params.id as string;
+  if (version === undefined) return { id };
+  if (typeof version !== "string" || !Number.isFinite(Date.parse(version))) {
+    res.status(400).json({ success: false, error: "无效的词条版本。" });
+    return null;
+  }
+  return { id, updatedAt: new Date(version) };
+}
+
+function reviewFailure(res: Response, error: unknown) {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+    return res.status(409).json({ success: false, error: "该词条已被修改或删除，请刷新后重新核对。" });
+  }
+  console.error("审核操作失败", error);
+  return res.status(500).json({ success: false, error: "操作失败，请重试。" });
+}
+
 // 删除词条
 router.delete("/:id", async (req, res) => {
   try {
     const userId = await requireAdmin(req, res);
     if (!userId) return;
 
-    await prisma.reaction.delete({
-      where: { id: req.params.id },
-    });
+    const where = reviewTarget(req, res);
+    if (!where) return;
+    await prisma.reaction.delete({ where: { ...where, status: "PENDING" }, select: { id: true } });
     res.json({ message: "词条删除成功" });
   } catch (error) {
-    console.error("删除词条失败:", error);
-    res.status(500).json({ error: "删除失败" });
+    return reviewFailure(res, error);
   }
 });
 
@@ -268,6 +306,7 @@ router.get("/:id", async (req, res) => {
             descriptions: true,
           },
         },
+        conditions: { orderBy: { position: "asc" } },
       },
     });
 
@@ -281,6 +320,7 @@ router.get("/:id", async (req, res) => {
       name: entry.name,
       status: entry.status,
       createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
       uploadedBy: entry.author?.name || entry.author?.email || "未知",
       fullData: {
         meta: {
@@ -288,7 +328,10 @@ router.get("/:id", async (req, res) => {
           mechanismType: entry.mechanismType,
           form: entry.form,
           tags: entry.tags.map((t: any) => t.name).join(", "),
+          conditions: entryConditions(entry),
         },
+        content: ensureReactionDoc(entry.content, entry.sections),
+        schemaVersion: 3,
         smartsPatterns: entry.patterns.map(toEditableSmartsPattern),
         reactionSections: entry.sections.map((section: any) => ({
           sectionType: section.sectionType,
@@ -316,59 +359,31 @@ router.get("/:id", async (req, res) => {
   }
 });
 
-// 审核通过
-router.post("/:id/approve", async (req, res) => {
+async function decide(req: Request, res: Response, status: "APPROVED" | "REJECTED") {
   try {
     const reviewerId = await requireAdmin(req, res);
     if (!reviewerId) return;
-
-    await prisma.$transaction([
-      prisma.reaction.update({
-        where: { id: req.params.id },
-        data: { status: "APPROVED" },
-      }),
+    const where = reviewTarget(req, res);
+    if (!where) return;
+    const reason = req.body?.reason;
+    const comment = status === "REJECTED" && typeof reason === "string" ? reason.trim() : null;
+    if (status === "REJECTED" && !comment) {
+      return res.status(400).json({ success: false, error: "请填写拒绝原因。" });
+    }
+    const [updated] = await prisma.$transaction([
+      prisma.reaction.update({ where, data: { status }, select: { updatedAt: true } }),
       prisma.review.create({
-        data: {
-          reactionId: req.params.id,
-          reviewerId,
-          status: "APPROVED",
-        },
+        data: { reactionId: where.id, reviewerId, status, comment },
+        select: { id: true },
       }),
     ]);
-    res.json({ success: true });
+    res.json({ success: true, updatedAt: updated.updatedAt });
   } catch (error) {
-    res.status(500).json({ error: "审核失败" });
+    return reviewFailure(res, error);
   }
-});
+}
 
-// 审核拒绝
-router.post("/:id/reject", async (req, res) => {
-  try {
-    const { reason } = req.body;
-    const reviewerId = await requireAdmin(req, res);
-    if (!reviewerId) return;
-
-    await prisma.$transaction([
-      prisma.reaction.update({
-        where: { id: req.params.id },
-        data: {
-          status: "REJECTED",
-        },
-      }),
-      prisma.review.create({
-        data: {
-          reactionId: req.params.id,
-          reviewerId,
-          status: "REJECTED",
-          comment: reason,
-        },
-      }),
-    ]);
-    res.json({ success: true });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "拒绝失败" });
-  }
-});
+router.post("/:id/approve", (req, res) => decide(req, res, "APPROVED"));
+router.post("/:id/reject", (req, res) => decide(req, res, "REJECTED"));
 
 export default router;

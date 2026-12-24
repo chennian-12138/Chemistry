@@ -27,7 +27,8 @@ const ZH_EN: Record<string, string> = {
   还原反应: "Reduction Reaction",
   周环反应: "Pericyclic Reaction",
 
-  // sectionType
+  // sectionType / 迁移后的自由标题
+  概述: "Overview",
   通式与概述: "General Scheme & Overview",
   机理: "Mechanism",
   活性: "Reactivity",
@@ -55,6 +56,10 @@ const ZH_EN: Record<string, string> = {
   极性质子溶剂: "Polar Protic Solvent",
   极性非质子溶剂: "Polar Aprotic Solvent",
   微波: "Microwave",
+  光照: "Light",
+  避光: "Dark",
+  紫外光: "UV Light",
+  可见光: "Visible Light",
   强酸: "Strong Acid",
   酸: "Acid",
   弱酸: "Weak Acid",

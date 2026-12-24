@@ -1,0 +1,354 @@
+/* Same spacing, controls and neutral canvas as the Ketcher TopToolbar.
+   Keep a separate row so the first bond never sits under a button. */
+.hc-viewer-root {
+  --hc-accent: #167782;
+  --hc-ink: #333;
+  --hc-surface: #fff;
+  --hc-shadow: 0 2px 5px rgba(103, 104, 132, 0.15);
+  container: hc-viewer / inline-size;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  background: var(--hc-surface);
+}
+.hc-viewer {
+  position: relative;
+  flex: 1 1 80px;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  isolation: isolate;
+  color: #202124;
+}
+.hc-viewer-root[data-auto-size]:not(:fullscreen) > .hc-viewer {
+  flex: none;
+}
+.hc-viewer > .K-Widget {
+  display: block;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: var(--hc-surface);
+}
+.hc-viewer canvas {
+  max-width: none;
+}
+.hc-viewer-toolbar,
+.hc-viewer-dialog {
+  font-family:
+    Inter, FreeSans, Arimo, "Droid Sans", Helvetica, "Helvetica Neue", Arial,
+    sans-serif;
+  line-height: normal;
+  letter-spacing: normal;
+  color: var(--hc-ink);
+  text-align: left;
+}
+.hc-viewer-toolbar,
+.hc-viewer-toolbar * {
+  box-sizing: border-box;
+}
+.hc-viewer-toolbar {
+  flex: none;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 12px 12px 0;
+  border-radius: 4px;
+  background: white;
+  box-shadow: var(--hc-shadow);
+  user-select: none;
+  /* Document editors often apply word-break and pre-wrap to the whole page. */
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.hc-viewer-actions,
+.hc-viewer-controls {
+  display: flex;
+  align-items: center;
+  height: 36px;
+}
+.hc-viewer-controls {
+  margin-left: auto;
+}
+.hc-viewer-toolbar:not(:has(.hc-viewer-actions)) {
+  align-self: flex-end;
+}
+.hc-viewer-tool,
+.hc-viewer-actions > button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: 2px;
+  padding: 2px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--hc-ink);
+  cursor: pointer;
+}
+.hc-viewer-tool svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+.hc-viewer-actions > button svg {
+  width: 19px;
+  height: 19px;
+}
+.hc-viewer-toolbar button:enabled:hover {
+  color: var(--hc-accent);
+  background: #eaf6f7;
+}
+.hc-viewer-actions > button[data-danger]:hover {
+  color: #b42318;
+  background: #fff1ef;
+}
+.hc-viewer-toolbar button:enabled:active,
+.hc-viewer-toolbar button[aria-expanded="true"]:enabled {
+  color: white;
+  background: var(--hc-accent);
+}
+.hc-viewer-toolbar button:focus-visible,
+.hc-viewer-dialog button:focus-visible {
+  outline: 2px solid var(--hc-accent);
+  outline-offset: -2px;
+}
+.hc-viewer-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.hc-viewer-toolbar-divider {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: #aeaeae;
+}
+.hc-viewer-zoom {
+  width: auto;
+  min-width: 60px;
+  color: black;
+  font:
+    500 14px/1.4 Inter,
+    Arial,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  gap: 2px;
+}
+.hc-viewer-zoom svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.hc-viewer-zoom[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.hc-viewer-zoom-panel {
+  position: fixed;
+  inset: auto;
+  width: min(175px, calc(100vw - 12px));
+  max-height: calc(100dvh - 12px);
+  margin: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: 4px;
+  background: white;
+  overflow: auto;
+  box-shadow: 0 4px 18px rgba(103, 104, 132, 0.2);
+  z-index: 10;
+}
+.hc-viewer-zoom-panel input {
+  width: 100%;
+  height: 28px;
+  margin: 0 0 8px;
+  border: 1px solid #cad3dd;
+  border-radius: 4px;
+  padding: 3px 8px;
+  background: white;
+  color: #585858;
+  font: inherit;
+  font-size: 14px;
+  line-height: 16px;
+  caret-color: var(--hc-accent);
+}
+.hc-viewer-zoom-panel input:focus {
+  border-color: var(--hc-accent);
+  outline: none;
+}
+.hc-viewer-zoom-panel button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  border-radius: 3px;
+  padding: 7px 8px;
+  color: var(--hc-ink);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+}
+.hc-viewer-zoom-panel button span,
+.hc-viewer-zoom-panel button svg {
+  color: #677785;
+  font-size: 13px;
+}
+@media (pointer: coarse) {
+  .hc-viewer-zoom-panel input {
+    font-size: 16px;
+    height: 36px;
+  }
+  .hc-viewer-zoom-panel button {
+    min-height: 38px;
+  }
+}
+.hc-viewer-zoom-panel button svg {
+  height: 16px;
+  width: 16px;
+}
+.hc-viewer-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #585858;
+  font-size: 13px;
+  pointer-events: none;
+}
+@container hc-viewer (width < 300px) {
+  .hc-viewer-toolbar {
+    margin: 6px 6px 0;
+  }
+  .hc-viewer-toolbar-divider {
+    margin: 0 3px;
+  }
+}
+@container hc-viewer (width < 255px) {
+  .hc-viewer-toolbar:has(.hc-viewer-actions) .hc-viewer-fit {
+    display: none;
+  }
+}
+@container hc-viewer (width < 155px) {
+  .hc-viewer-fit {
+    display: none;
+  }
+}
+@container hc-viewer (width < 115px) {
+  .hc-viewer-fullscreen,
+  .hc-viewer-toolbar-divider {
+    display: none;
+  }
+}
+@media print {
+  .hc-viewer-toolbar {
+    display: none;
+  }
+}
+.hc-viewer-dialog[open] {
+  --hc-surface: #fff;
+  --hc-ink: #333;
+  --hc-accent: #167782;
+  position: relative;
+  outline: none;
+  margin: auto;
+  padding: 0;
+  width: min(94vw, 1380px);
+  height: min(88dvh, 850px);
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 8px 30px rgba(21, 36, 39, 0.22);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.hc-viewer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  background: #15242766;
+}
+.hc-viewer-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 8px 16px;
+  color: #333333;
+}
+.hc-viewer-dialog-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+}
+.hc-viewer-dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--hc-surface);
+}
+.hc-viewer-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px;
+}
+.hc-viewer-dialog-error {
+  margin-right: auto;
+  color: #b42318;
+  font-size: 12px;
+}
+.hc-viewer-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 70px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid #585858;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #585858;
+  font: inherit;
+  font-size: 12px;
+  line-height: 14px;
+  cursor: pointer;
+}
+.hc-viewer-button:hover,
+.hc-viewer-button:active {
+  border-color: #333333;
+  color: #333333;
+}
+.hc-viewer-button--primary {
+  border-color: transparent;
+  background: #167782;
+  color: #ffffff;
+}
+.hc-viewer-button--primary:hover,
+.hc-viewer-button--primary:active {
+  background: #4fb3bf;
+  color: #ffffff;
+}
+.hc-viewer-dialog-header .hc-viewer-tool:hover {
+  color: var(--hc-accent);
+  background: #eaf6f7;
+}
+.hc-viewer-dialog .hc-viewer-button--primary:focus-visible {
+  outline-color: white;
+  outline-offset: -4px;
+}

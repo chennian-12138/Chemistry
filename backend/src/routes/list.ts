@@ -1,5 +1,6 @@
-import e, { Router } from "express";
+import { Router } from "express";
 import { prisma } from "../../lib/prisma";
+import { ensureReactionDoc, getDocSummary } from "../../lib/reaction-doc";
 
 const router = Router();
 
@@ -66,6 +67,9 @@ router.get("/:id", async (req, res) => {
           form: entry.form,
           tags: entry.tags ? entry.tags.map((t: any) => t.name).join(",") : "",
         },
+        content: ensureReactionDoc(entry.content, entry.sections),
+        contentText: entry.contentText ?? getDocSummary(ensureReactionDoc(entry.content, entry.sections), 100000),
+        schemaVersion: 3,
         smartsPatterns: entry.patterns.map((pattern) => ({
           name: pattern.name,
           patternReactants: pattern.molecules

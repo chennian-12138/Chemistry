@@ -1,6 +1,7 @@
 // 逆合成分析：转发到 Python 服务（RunReactants 在 Python 侧）。
 
 export interface PrecursorSet {
+  reactionId: string;
   templateId: string;
   templateName: string;
   templateSmarts: string;
@@ -28,6 +29,7 @@ export async function expandOne(
 
   const response = await fetch(url, {
     method: "POST",
+    signal: AbortSignal.timeout(30_000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ smiles, maxResults }),
   });
@@ -58,6 +60,7 @@ export async function matchRoutes(
   const baseUrl = process.env.PYTHON_URL || "http://127.0.0.1:5000";
   const response = await fetch(`${baseUrl}/api/retro/match-routes`, {
     method: "POST",
+    signal: AbortSignal.timeout(30_000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query, mode, candidates }),
   });

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState, useCallback, useEffect } from "react";
+import React, { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -10,13 +10,11 @@ import {
   Loader2,
   AlertCircle,
   Beaker,
-  ArrowRight,
   Atom,
 } from "lucide-react";
-import Viewer from "@/components/kekule-react/viewer";
-import { KekuleChemWidgetRef } from "@/components/kekule-react/kekule-react";
-import { predictProducts } from "@/lib/rdkit";
-import { molBlockToSmiles } from "@/lib/rdkit-wasm";
+import { Composer } from "hcqr.js";
+import PredictedProducts from "@/components/commonUI/PredictedProducts";
+import { useReactionPrediction } from "@/hooks/use-reaction-prediction";
 import { Component } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 import { useI18n } from "@/src/i18n/language-provider";
@@ -32,19 +30,19 @@ function buildReactionSmarts(reaction: any): string[] {
     const reactants =
       pattern.molecules
         ?.filter((m: any) => m.role === "反应物")
-        .map((m: any) => m.smarts)
+        .map((m: any) => m.smarts?.trim())
         .filter(Boolean) || [];
 
     const reagents =
       pattern.molecules
         ?.filter((m: any) => m.role === "反应试剂")
-        .map((m: any) => m.smarts)
+        .map((m: any) => m.smarts?.trim())
         .filter(Boolean) || [];
 
     const products =
       pattern.molecules
         ?.filter((m: any) => m.role === "产物")
-        .map((m: any) => m.smarts)
+        .map((m: any) => m.smarts?.trim())
         .filter(Boolean) || [];
 
     const reactantStr = reactants.join(".");
@@ -57,13 +55,6 @@ function buildReactionSmarts(reaction: any): string[] {
 
 export default function ReactionPredict({ reaction }: ReactionPredictProps) {
   const { t } = useI18n();
-  const viewerRefs = useRef<Map<string, KekuleChemWidgetRef>>(new Map());
-  const [isPredicting, setIsPredicting] = useState(false);
-  const [productMolBlocks, setProductMolBlocks] = useState<string[][]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [diagnostics, setDiagnostics] = useState<string[]>([]);
-  const [unmatched, setUnmatched] = useState<number[]>([]);
-  const [hasResult, setHasResult] = useState(false);
   const [selectedPatternIdx, setSelectedPatternIdx] = useState(0);
 
   const reactionSmartsList = buildReactionSmarts(reaction);
@@ -71,92 +62,13 @@ export default function ReactionPredict({ reaction }: ReactionPredictProps) {
   // Derive reactant count directly from the current pattern
   const currentPattern = reaction.patterns?.[selectedPatternIdx];
   const reactantCount =
-    currentPattern?.molecules?.filter((m: any) => m.role === "反应物")
-      ?.length || 1;
+    currentPattern?.molecules?.filter((m: any) => m.role === "反应物" && m.smarts?.trim())
+      ?.length ?? 0;
 
-  // Reset prediction results when switching patterns
-  useEffect(() => {
-    setError(null);
-    setDiagnostics([]);
-    setUnmatched([]);
-    setProductMolBlocks([]);
-    setHasResult(false);
-  }, [selectedPatternIdx]);
+  const reactionSmarts = reactionSmartsList[selectedPatternIdx];
 
-  const handlePredict = useCallback(async () => {
-    setError(null);
-    setDiagnostics([]);
-    setUnmatched([]);
-    setProductMolBlocks([]);
-    setHasResult(false);
-
-    try {
-      const smilesList: string[] = [];
-
-      for (let i = 0; i < reactantCount; i++) {
-        const refKey = `${selectedPatternIdx}-${i}`;
-        const ref = viewerRefs.current.get(refKey);
-        if (!ref) {
-          setError(t("rp.errEditor").replace("{n}", String(i + 1)));
-          return;
-        }
-
-        // 走 molblock -> RDKit 转 SMILES：Kekule 自带的 SMILES 导出会
-        // 丢失氢计数（NH2- 会被导成 [N-]），导致后端模板匹配失败
-        const molBlock = ref.exportToMolBlock?.();
-        const smiles = molBlock ? await molBlockToSmiles(molBlock) : null;
-        if (!smiles) {
-          setError(
-            t("rp.errDraw").replace("{n}", String(i + 1)),
-          );
-          setUnmatched([i]);
-          return;
-        }
-        smilesList.push(smiles);
-      }
-
-      const reactionSmarts = reactionSmartsList[selectedPatternIdx];
-      if (!reactionSmarts) {
-        setError(t("rp.errNoSmarts"));
-        return;
-      }
-
-      setIsPredicting(true);
-
-      console.log("Reaction SMARTS:", reactionSmarts);
-      console.log("Reactant SMILES:", smilesList);
-
-      const result = await predictProducts(reactionSmarts, smilesList);
-
-      if (result.success && result.data) {
-        setDiagnostics(result.data.diagnostics ?? []);
-
-        if (result.data.productSets && result.data.productSets.length > 0) {
-          setProductMolBlocks(result.data.productSets);
-          setHasResult(true);
-        } else {
-          setUnmatched(result.data.unmatchedReactants ?? []);
-          setError(
-            result.data.error ||
-              t("rp.errInfer"),
-          );
-        }
-      } else {
-        setDiagnostics(result.data?.diagnostics ?? []);
-        setUnmatched(result.data?.unmatchedReactants ?? []);
-        setError(result.error || t("rp.errFailed"));
-      }
-    } catch (err: any) {
-      console.error("Prediction failed:", err);
-      setError(err.message || t("rp.errGeneric"));
-    } finally {
-      setIsPredicting(false);
-    }
-  }, [reactionSmartsList, selectedPatternIdx, reactantCount]);
-
-  if (reactionSmartsList.length === 0) {
-    return null;
-  }
+  const { canvasProps, isPredicting, handlePredict, productMolBlocks, diagnostics, unmatched, error } =
+    useReactionPrediction(reactionSmarts, reactantCount, String(selectedPatternIdx));
 
   return (
     <Card className="overflow-hidden shadow-md border-muted/60 transition-all hover:shadow-lg pt-0 pb-5">
@@ -185,18 +97,16 @@ export default function ReactionPredict({ reaction }: ReactionPredictProps) {
               </label>
               <div className="flex flex-wrap gap-2">
                 {reaction.patterns.map((pattern: any, idx: number) => (
-                  <Badge
+                  <Button
                     key={pattern.id || idx}
+                    type="button"
+                    size="sm"
                     variant={selectedPatternIdx === idx ? "default" : "outline"}
-                    className={`cursor-pointer transition-all text-xs px-2.5 py-1 ${
-                      selectedPatternIdx === idx
-                        ? "shadow-sm"
-                        : "hover:bg-muted/50"
-                    }`}
+                    aria-pressed={selectedPatternIdx === idx}
                     onClick={() => setSelectedPatternIdx(idx)}
                   >
                     {pattern.name || `Pattern ${idx + 1}`}
-                  </Badge>
+                  </Button>
                 ))}
               </div>
             </div>
@@ -236,10 +146,8 @@ export default function ReactionPredict({ reaction }: ReactionPredictProps) {
           </label>
 
           <div
-            className="grid gap-4"
-            style={{
-              gridTemplateColumns: `repeat(${Math.min(reactantCount, 3)}, minmax(0, 1fr))`,
-            }}
+            className="grid gap-4 sm:grid-cols-[repeat(var(--reactant-columns),minmax(0,1fr))]"
+            style={{ "--reactant-columns": Math.max(1, Math.min(reactantCount, 3)) } as React.CSSProperties}
           >
             {Array.from({ length: reactantCount }).map((_, idx) => {
               const refKey = `${selectedPatternIdx}-${idx}`;
@@ -255,23 +163,13 @@ export default function ReactionPredict({ reaction }: ReactionPredictProps) {
                     {isUnmatched && t("rp.unmatched")}
                   </div>
                   <div
-                    className={`w-full h-[200px] rounded-lg overflow-hidden border bg-background ${
+                    className={`w-full h-[280px] rounded-lg overflow-hidden border bg-background ${
                       isUnmatched
                         ? "border-destructive ring-2 ring-destructive/40"
                         : "border-muted/60"
                     }`}
                   >
-                    <Viewer
-                      ref={(node) => {
-                        if (node) {
-                          viewerRefs.current.set(refKey, node);
-                        } else {
-                          viewerRefs.current.delete(refKey);
-                        }
-                      }}
-                      className="w-full h-full"
-                      enableEdit={true}
-                    />
+                    <Composer {...canvasProps(idx)} className="h-full w-full" />
                   </div>
                 </div>
               );
@@ -283,7 +181,7 @@ export default function ReactionPredict({ reaction }: ReactionPredictProps) {
         <div className="flex justify-center p-1">
           <Button
             onClick={handlePredict}
-            disabled={isPredicting}
+            disabled={isPredicting || !reactantCount}
             size="lg"
             className="px-8 shadow-md gap-2"
           >
@@ -326,47 +224,7 @@ export default function ReactionPredict({ reaction }: ReactionPredictProps) {
           </div>
         )}
 
-        {/* Products */}
-        {hasResult && productMolBlocks.length > 0 && (
-          <div className="space-y-3">
-            <h4 className="text-base font-semibold flex items-center gap-2">
-              <ArrowRight className="w-4 h-4 text-primary" />
-              Predicted Products
-              <Badge variant="secondary" className="ml-1 text-xs">
-                {productMolBlocks.length} set(s)
-              </Badge>
-            </h4>
-
-            <div className="space-y-4">
-              {productMolBlocks.map((productSet, setIdx) => (
-                <div key={setIdx} className="space-y-2">
-                  {productMolBlocks.length > 1 && (
-                    <p className="text-xs text-muted-foreground font-medium">
-                      {t("rp.productSet")} {setIdx + 1}
-                    </p>
-                  )}
-                  <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
-                    {productSet.map((molBlock, molIdx) => (
-                      <div
-                        key={molIdx}
-                        className="rounded-lg border border-muted/50 bg-muted/10 overflow-hidden hover:border-primary/30 transition-colors shadow-sm"
-                      >
-                        <div className="p-1.5 bg-muted/20 border-b">
-                          <p className="text-xs text-muted-foreground font-medium text-center">
-                            {t("rp.product")} {molIdx + 1}
-                          </p>
-                        </div>
-                        <div className="h-[180px] p-1">
-                          <Viewer value={molBlock} className="w-full h-full" />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        <PredictedProducts sets={productMolBlocks} />
       </CardContent>
     </Card>
   );

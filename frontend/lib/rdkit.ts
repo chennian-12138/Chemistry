@@ -1,71 +1,48 @@
-interface RDKitResult {
+interface RDKitResult<T> {
   success: boolean;
-  data?: unknown;
+  data?: T;
   error?: string;
 }
 
-export async function matchSmart(
-  smarts: string,
-  molBlock: string,
-): Promise<RDKitResult> {
-  try {
-    const response = await fetch(
-      `${process.env.NEXT_PUBLIC_BETTER_AUTH_URL}/api/rdkit/match-smarts`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ smarts, molBlock }),
-      },
-    );
-
-    const result = await response.json();
-    return result;
-  } catch (error: any) {
-    console.error("RDKit match error:", error);
-    return {
-      success: false,
-      error: error.message || "Failed to match SMARTS",
-    };
-  }
+interface ProductResult {
+  productSets: string[][];
+  error?: string | null;
+  diagnostics?: string[];
+  unmatchedReactants?: number[];
 }
 
-export interface PredictProductsResult {
-  success: boolean;
-  data?: {
-    productSets: string[][];
-    error?: string;
-    diagnostics?: string[];
-    unmatchedReactants?: number[];
-  };
-  error?: string;
-}
-
-export async function predictProducts(
-  smart: string,
-  mols: string[],
-): Promise<PredictProductsResult> {
+async function requestRDKit<T>(route: string, body: object, signal?: AbortSignal): Promise<RDKitResult<T>> {
+  const timeout = AbortSignal.timeout(30_000);
   try {
     const response = await fetch(
-      `${process.env.NEXT_PUBLIC_BETTER_AUTH_URL}/api/rdkit/predict-products`,
+      `${process.env.NEXT_PUBLIC_BETTER_AUTH_URL}/api/rdkit/${route}`,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ smart, mols }),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        body: JSON.stringify(body),
       },
     );
-
-    const result = await response.json();
-    return result;
-  } catch (error: any) {
-    console.error("RDKit predict error:", error);
+    return await response.json();
+  } catch {
     return {
       success: false,
-      error: error.message || "Failed to predict products",
+      error: timeout.aborted ? "计算超时，请重试。" : "无法获取化学计算结果，请重试。",
     };
   }
+}
+
+export function sameMolBlock(first: string, second: string | null | undefined): boolean {
+  // The three MOL header lines can contain a timestamp generated on export.
+  return first.split("\n").slice(3).join("\n") === second?.split("\n").slice(3).join("\n");
+}
+
+export function predictProducts(smart: string, molBlocks: string[], signal?: AbortSignal) {
+  return requestRDKit<ProductResult>("predict-products", { smart, molBlocks }, signal);
+}
+
+export async function molBlockToSmiles(molBlock: string): Promise<string | null> {
+  const result = await requestRDKit<{ smiles: string }>("molblock-to-smiles", { molBlock });
+  return result.data?.smiles ?? null;
 }

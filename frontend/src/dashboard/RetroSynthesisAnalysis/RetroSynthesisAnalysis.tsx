@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import type { ComposerRef } from "hcqr.js";
 import ReactFlow, {
   Background,
   Controls,
@@ -13,7 +14,8 @@ import ReactFlow, {
 } from "reactflow";
 import "reactflow/dist/style.css";
 import { Button } from "@/components/ui/button";
-import { smilesToSvg, molBlockToSmiles } from "@/lib/rdkit-wasm";
+import { smilesToSvg } from "@/lib/rdkit-wasm";
+import { molBlockToSmiles } from "@/lib/rdkit";
 import {
   retroExpand,
   saveRetroRoute,
@@ -36,14 +38,17 @@ import Link from "next/link";
 import { useI18n } from "@/src/i18n/language-provider";
 
 // Kekule 依赖 window/document，禁用 SSR
-const Composer = dynamic(() => import("@/components/kekule-react/composer"), {
-  ssr: false,
-  loading: () => (
-    <div className="w-full h-full flex items-center justify-center bg-muted/20 animate-pulse rounded-md border text-muted-foreground">
-      加载分子编辑器…
-    </div>
-  ),
-});
+const Composer = dynamic(
+  () => import("hcqr.js").then((mod) => mod.Composer),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="w-full h-full flex items-center justify-center bg-muted/20 animate-pulse rounded-md border text-muted-foreground">
+        加载分子编辑器…
+      </div>
+    ),
+  },
+);
 
 // nodeTypes 必须稳定，定义在组件外
 const nodeTypes = { molecule: MoleculeNode, reaction: ReactionNode };
@@ -57,6 +62,7 @@ export default function RetroSynthesisAnalysis() {
   const { t } = useI18n();
   const [phase, setPhase] = useState<"input" | "graph">("input");
   const [molBlock, setMolBlock] = useState("");
+  const composer = useRef<ComposerRef>(null);
   const [starting, setStarting] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -186,11 +192,12 @@ export default function RetroSynthesisAnalysis() {
 
   // ---------- 开始分析：从画板 MolBlock 得到目标分子 ----------
   const handleStart = async () => {
-    if (!molBlock) return;
     setStarting(true);
     setStatus(null);
     try {
-      const smiles = await molBlockToSmiles(molBlock);
+      const currentMol = await composer.current?.getMolfile();
+      if (!currentMol) return;
+      const smiles = await molBlockToSmiles(currentMol);
       if (!smiles) {
         setStatus("无法解析所绘分子，请检查结构");
         return;
@@ -222,6 +229,7 @@ export default function RetroSynthesisAnalysis() {
   const resetAll = () => {
     setMolecules({});
     setReactions({});
+    setMolBlock("");
     setPhase("input");
     setStatus(null);
   };
@@ -344,6 +352,7 @@ export default function RetroSynthesisAnalysis() {
         </div>
         <div className="h-[460px] w-full max-w-4xl mx-auto bg-white rounded-lg border overflow-hidden">
           <Composer
+            ref={composer}
             className="w-full h-full"
             exportFormat="molblock"
             onChange={(val) => setMolBlock(val)}

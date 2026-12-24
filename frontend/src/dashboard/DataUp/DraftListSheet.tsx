@@ -90,7 +90,7 @@ export default function DraftListSheet({
 
   const handleCardClick = (entry: DraftEntry) => {
     if (actions.isAvailable) {
-      actions.loadData(entry.fullData);
+      actions.loadData({ ...entry.fullData, draftId: entry.draftId });
       setOpen(false);
       toast.success(`已加载草稿: ${entry.name}`, {
         position: "top-center",

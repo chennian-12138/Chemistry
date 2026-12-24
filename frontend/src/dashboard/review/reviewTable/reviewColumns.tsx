@@ -1,38 +1,13 @@
 "use client";
 
-import { RowData, ColumnDef, Table as ReactTable } from "@tanstack/react-table";
-import { BadgeStatus } from "./reviewConfig";
-import { formatTime } from "@/lib/time";
+import Link from "next/link";
+import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
+import type { DateRange } from "react-day-picker";
+import { endOfDay, format, startOfDay } from "date-fns";
+import { ArrowDown, ArrowUp, ChevronRight, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { useRouter } from "next/navigation";
-import { EllipsisVertical, ScanSearch } from "lucide-react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-  DropdownMenuShortcut,
-} from "@/components/ui/dropdown-menu";
-import { Separator } from "@/components/ui/separator";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-  AlertDialogMedia,
-} from "@/components/ui/alert-dialog";
-
-import { deleteReaction } from "@/lib/api";
-import { Trash2Icon } from "lucide-react";
-import { DateRange } from "react-day-picker";
-import { toast } from "sonner";
+import { BadgeStatus } from "./reviewConfig";
 
 export type ReviewItem = {
   id: string;
@@ -40,197 +15,141 @@ export type ReviewItem = {
   uploadedBy: string;
   status: string;
   createdAt: string;
+  updatedAt?: string;
   mechanismType: string;
   form: string;
 };
 
 declare module "@tanstack/react-table" {
   interface TableMeta<TData extends RowData> {
-    onDelete?: (id: string) => void;
-    onBatchDelete?: (ids: string[]) => void;
-    dateFilter?: DateRange;
-    setDateFilter?: (filter: DateRange | undefined) => void;
-    onBatchApprove?: (ids: string[]) => void;
-    onBatchReject?: (ids: string[], reason: string) => void;
+    requestDelete?: (item: TData) => void;
+    busy?: boolean;
   }
 }
 
-// 行操作菜单项
-function ActionItem({
-  row,
-  table,
-}: {
-  row: ReviewItem;
-  table: ReactTable<ReviewItem>;
-}) {
-  const router = useRouter();
-  const status = row.status;
-  const canModify = status === "PENDING";
-  const handleDelete = async () => {
-    await deleteReaction(row.id);
-    table.options.meta?.onDelete?.(row.id);
-    toast.success("删除成功", { position: "top-center" });
-  };
+// Compact layouts fold the metadata into the reaction name cell.
+export const columnStyle: Record<string, string> = {
+  select: "w-10 text-center [&:has([role=checkbox])]:pr-2 sm:w-12",
+  uploadedBy: "hidden w-[16%] lg:table-cell",
+  mechanismType: "hidden w-[18%] xl:table-cell",
+  createdAt: "hidden w-40 md:table-cell",
+  status: "w-24 sm:w-28",
+  action: "w-20 pr-3 text-right sm:w-28 sm:pr-5",
+};
 
-  return (
-    <>
-      <DropdownMenuItem
-        onClick={() => router.push(`/dashboard/review/${row.id}`)}
-      >
-        审核
-        <DropdownMenuShortcut>
-          <ScanSearch />
-        </DropdownMenuShortcut>
-      </DropdownMenuItem>
-
-      {canModify && (
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <DropdownMenuItem onSelect={(e) => e.preventDefault()}>
-              删除
-              <DropdownMenuShortcut>
-                <Trash2Icon />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          </AlertDialogTrigger>
-          <AlertDialogContent size="sm">
-            <AlertDialogHeader>
-              <AlertDialogMedia className="bg-destructive/10 text-destructive dark:bg-destructive/20 dark:text-destructive">
-                <Trash2Icon />
-              </AlertDialogMedia>
-              <AlertDialogTitle>确认删除</AlertDialogTitle>
-              <AlertDialogDescription>
-                确定要删除 {row.name}吗？此操作无法撤销。
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel variant="outline">取消</AlertDialogCancel>
-              <AlertDialogAction variant="destructive" onClick={handleDelete}>
-                确认删除
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      )}
-    </>
-  );
-}
+const oneOf: FilterFn<ReviewItem> = (row, id, values: string[]) =>
+  !values.length || values.includes(row.getValue(id));
 
 export const columns: ColumnDef<ReviewItem>[] = [
   {
     id: "select",
-    header: ({ table }) => (
-      <div className="flex justify-center">
+    header: ({ table }) => {
+      const selectable = table.getRowModel().rows.some((row) => row.getCanSelect());
+      return (
         <Checkbox
-          checked={
-            table.getIsAllPageRowsSelected() ||
-            (table.getIsSomePageRowsSelected() && "indeterminate")
-          }
-          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          aria-label="Select all"
-          className="h-4 w-4"
+          checked={selectable && (table.getIsAllPageRowsSelected() ||
+            (table.getIsSomePageRowsSelected() && "indeterminate"))}
+          disabled={!selectable || table.options.meta?.busy}
+          onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked === true)}
+          aria-label="选择本页待审核词条"
         />
-      </div>
+      );
+    },
+    cell: ({ row, table }) => row.getCanSelect() && (
+      <Checkbox
+        checked={row.getIsSelected()}
+        disabled={table.options.meta?.busy}
+        onCheckedChange={(checked) => row.toggleSelected(checked === true)}
+        aria-label={`选择${row.original.name}`}
+      />
     ),
-    cell: ({ row }) => (
-      <div className="flex justify-center">
-        <Checkbox
-          checked={row.getIsSelected()}
-          onCheckedChange={(value) => row.toggleSelected(!!value)}
-          aria-label="Select row"
-          className="h-4 w-4"
-        />
-      </div>
-    ),
-    enableSorting: false,
-    enableHiding: false,
   },
   {
     accessorKey: "name",
-    header: () => <div className="text-center font-bold">反应名称</div>,
-    cell: ({ row }) => (
-      <div className="text-center font-medium">{row.getValue("name")}</div>
-    ),
-  },
-  {
-    accessorKey: "uploadedBy",
-    header: () => <div className="text-center font-bold">上传者</div>,
-    cell: ({ row }) => (
-      <div className="text-center">{row.getValue("uploadedBy")}</div>
-    ),
-    filterFn: (row, columnId, filterValue) => {
-      if (!filterValue || filterValue.length === 0) return true;
-      return filterValue.includes(row.getValue(columnId) as string);
-    },
-  },
-  {
-    accessorKey: "status",
-    header: () => <div className="text-center font-bold">状态</div>,
-    cell: ({ row }) => (
-      <div className="flex justify-center">
-        <BadgeStatus status={row.getValue("status")} />
-      </div>
-    ),
-    filterFn: (row, columnId, filterValue) => {
-      if (!filterValue || filterValue.length === 0) return true;
-      return filterValue.includes(row.getValue(columnId));
+    header: "反应名称",
+    filterFn: "includesString",
+    cell: ({ row }) => {
+      const item = row.original;
+      return (
+        <div className="min-w-0 space-y-1">
+          <Link
+            href={`/dashboard/review/${item.id}`}
+            prefetch={false}
+            className="block truncate font-medium underline-offset-4 hover:underline"
+            title={item.name}
+          >
+            {item.name}
+          </Link>
+          <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+            {item.form && <span className="truncate">{item.form}</span>}
+            <span className="truncate xl:hidden">{item.mechanismType}</span>
+            <span className="truncate lg:hidden">{item.uploadedBy}</span>
+            <span className="md:hidden">{format(item.createdAt, "yyyy-MM-dd")}</span>
+          </div>
+        </div>
+      );
     },
   },
   {
     accessorKey: "mechanismType",
-    header: () => <div className="text-center font-bold">机理类型</div>,
-    cell: ({ row }) => (
-      <div className="text-center text-xs text-muted-foreground max-w-40 truncate">
-        {row.getValue("mechanismType") || "—"}
-      </div>
-    ),
-    filterFn: (row, columnId, filterValue) => {
-      if (!filterValue || filterValue.length === 0) return true;
-      return filterValue.includes(row.getValue(columnId) as string);
-    },
+    header: "机理类型",
+    filterFn: oneOf,
+    cell: ({ row }) => <div className="truncate" title={row.original.mechanismType}>{row.original.mechanismType || "—"}</div>,
+  },
+  {
+    accessorKey: "uploadedBy",
+    header: "上传者",
+    filterFn: oneOf,
+    cell: ({ row }) => <div className="truncate" title={row.original.uploadedBy}>{row.original.uploadedBy}</div>,
   },
   {
     accessorKey: "createdAt",
-    header: () => <div className="text-center font-bold">创建时间</div>,
+    header: ({ column }) => {
+      const Arrow = column.getIsSorted() === "desc" ? ArrowDown : ArrowUp;
+      return (
+        <button className="inline-flex items-center gap-1 hover:text-foreground" onClick={column.getToggleSortingHandler()}>
+          创建时间 <Arrow className="size-3.5" />
+        </button>
+      );
+    },
     cell: ({ row }) => (
-      <div className="text-center text-sm text-muted-foreground">
-        {formatTime(row.getValue("createdAt"))}
-      </div>
+      <time className="text-muted-foreground tabular-nums" dateTime={row.original.createdAt}>
+        {format(row.original.createdAt, "yyyy-MM-dd HH:mm")}
+      </time>
     ),
-    filterFn: (row, columnId, filterValue) => {
-      const rowDate = new Date(row.getValue(columnId));
-      const { from, to } = filterValue || {};
-
-      if (!from) return true;
-      if (to) {
-        return rowDate >= from && rowDate <= to;
-      }
-      return rowDate >= from;
+    filterFn: (row, id, { from, to }: DateRange) => {
+      const time = new Date(row.getValue<string>(id));
+      return (!from || time >= startOfDay(from)) && (!to || time <= endOfDay(to));
     },
   },
   {
+    accessorKey: "status",
+    header: "审核状态",
+    filterFn: oneOf,
+    cell: ({ row }) => <BadgeStatus status={row.original.status} />,
+  },
+  {
     id: "action",
-    header: () => <div className="text-center font-bold">操作</div>,
+    header: "操作",
     cell: ({ row, table }) => {
-      const data = row.original;
-
+      const item = row.original;
+      const pending = item.status === "PENDING";
+      const action = pending ? "审核" : "查看";
       return (
-        <div className="flex justify-center">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="h-8 w-8 p-0">
-                <span className="sr-only">Open menu</span>
-                <EllipsisVertical className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel className="text-center">
-                功能
-              </DropdownMenuLabel>
-              <Separator />
-              <ActionItem row={data} table={table} />
-            </DropdownMenuContent>
-          </DropdownMenu>
+        <div className="flex items-center justify-end gap-0.5">
+          {pending && (
+            <Button variant="ghost" size="icon-sm" disabled={table.options.meta?.busy}
+              className="text-muted-foreground hover:text-destructive"
+              aria-label={`删除${item.name}`} title="删除"
+              onClick={() => table.options.meta?.requestDelete?.(item)}>
+              <Trash2 />
+            </Button>
+          )}
+          <Button asChild variant="ghost" size="sm" className="gap-0.5 px-1!">
+            <Link href={`/dashboard/review/${item.id}`} prefetch={false} aria-label={`${action}${item.name}`}>
+              <span className="hidden sm:inline">{action}</span><ChevronRight />
+            </Link>
+          </Button>
         </div>
       );
     },

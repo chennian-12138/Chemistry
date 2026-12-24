@@ -65,16 +65,26 @@ router.post("/expand", async (req, res) => {
     return res.status(400).json({ error: "缺少 smiles 参数" });
   }
   try {
-    const result = await expandOne(smiles, maxResults ?? 25);
-    // 给每种方案附上对应的 Reaction.id，方便前端跳转反应介绍页
-    const idMap = await templateReactionIdMap(
-      result.precursorSets.map((s) => s.templateName),
-    );
-    const precursorSets = result.precursorSets.map((s) => ({
-      ...s,
-      reactionId: idMap[s.templateName] ?? null,
-    }));
-    return res.json({ success: true, ...result, precursorSets });
+    const limit = Number(maxResults ?? 25);
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      return res.status(400).json({ error: "结果数量必须是正整数。" });
+    }
+    // The template cache prioritizes demo reactions before expansion. Verify
+    // that returned IDs are still published during the cache refresh window.
+    const result = await expandOne(smiles.trim(), limit);
+    const ids = [...new Set(result.precursorSets.map((set) => set.reactionId))];
+    const published = ids.length ? await prisma.reaction.findMany({
+      where: { id: { in: ids }, status: "APPROVED" },
+      select: { id: true },
+    }) : [];
+    const allowed = new Set(published.map((row) => row.id));
+    const precursorSets = result.precursorSets.filter((set) => allowed.has(set.reactionId));
+    return res.json({
+      success: true,
+      ...result,
+      precursorSets,
+      count: precursorSets.length,
+    });
   } catch (e: any) {
     console.error("[retro] expand error:", e);
     return res.status(502).json({ error: e.message });

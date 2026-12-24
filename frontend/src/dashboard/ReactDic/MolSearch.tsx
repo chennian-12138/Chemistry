@@ -1,20 +1,24 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import type { ComposerRef } from "hcqr.js";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useI18n } from "@/src/i18n/language-provider";
 
 // Dynamically import Composer as it might rely on window/document objects which aren't available during SSR
-const Composer = dynamic(() => import("@/components/kekule-react/composer"), {
-  ssr: false,
-  loading: () => (
-    <div className="w-full h-[400px] flex items-center justify-center bg-muted/20 animate-pulse rounded-md border text-muted-foreground">
-      加载分子编辑器中...
-    </div>
-  ),
-});
+const Composer = dynamic(
+  () => import("hcqr.js").then((mod) => mod.Composer),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="w-full h-[400px] flex items-center justify-center bg-muted/20 animate-pulse rounded-md border text-muted-foreground">
+        加载分子编辑器中...
+      </div>
+    ),
+  },
+);
 
 interface MolSearchProps {
   onSearch: (molBlocks: string[]) => void;
@@ -24,13 +28,15 @@ interface MolSearchProps {
 const MolSearch: React.FC<MolSearchProps> = ({ onSearch, isLoading = false }) => {
   const { t } = useI18n();
   // 画布上每个分子的 MolBlock（支持多分子）
-  const [molBlocks, setMolBlocks] = useState<string[]>([]);
+  const [molCount, setMolCount] = useState(0);
+  const composer = useRef<ComposerRef>(null);
 
-  const molCount = molBlocks.length;
-
-  const handleSearch = () => {
-    if (molBlocks.length > 0) {
-      onSearch(molBlocks);
+  const handleSearch = async () => {
+    try {
+      const blocks = await composer.current?.getMolBlocks();
+      if (blocks?.length) onSearch(blocks);
+    } catch (error) {
+      console.error("Failed to export structures for search:", error);
     }
   };
 
@@ -45,9 +51,10 @@ const MolSearch: React.FC<MolSearchProps> = ({ onSearch, isLoading = false }) =>
         {/* Editor Area */}
         <div className="h-[450px] w-full bg-white relative">
           <Composer
+            ref={composer}
             className="w-full h-full"
             exportFormat="molblock"
-            onMolBlocksChange={(blocks) => setMolBlocks(blocks)}
+            onMolBlocksChange={(blocks) => setMolCount(blocks.length)}
           />
         </div>
       </Card>

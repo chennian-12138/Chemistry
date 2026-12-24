@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  turbopack: { root: __dirname },
+  outputFileTracingRoot: __dirname,
+  transpilePackages: ["hcqr.js"],
+  serverExternalPackages: ["paper"],
   /* config options here */
   typescript: {
     ignoreBuildErrors: true,  // 忽略类型错误

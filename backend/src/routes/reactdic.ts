@@ -1,9 +1,77 @@
 import { Router } from "express";
 import { prisma } from "../../lib/prisma";
-import { matchSmartsBatch } from "../services/rdkit";
-import { getLocale, localizeEnum, localizeField } from "../../lib/i18n";
+import { matchSmartsBatch, RDKitServiceError } from "../services/rdkit";
+import type { Prisma } from "../../generated/prisma/client";
+import { getLocale, localizeEnum, localizeField, type Locale } from "../../lib/i18n";
+import {
+  ensureReactionDoc,
+  firstSchemeKekule,
+  getDocSummary,
+  localizeReactionDoc,
+} from "../../lib/reaction-doc";
+import {
+  conditionRowsToEntries,
+  localizeConditionEntries,
+} from "../../lib/reaction-conditions";
 
 const router = Router();
+
+const reactionPreviewSelect = {
+  id: true,
+  name: true,
+  translations: true,
+  status: true,
+  contentText: true,
+  content: true,
+  tags: {
+    select: {
+      name: true,
+      translations: true,
+    },
+  },
+  sections: {
+    select: {
+      id: true,
+      sectionType: true,
+      temperature: true,
+      pressure: true,
+      duration: true,
+      concentration: true,
+      solvent: true,
+      microwave: true,
+      acidityBasicity: true,
+      hydro: true,
+      reactions: { select: { id: true, value: true } },
+      descriptions: {
+        select: {
+          id: true,
+          description: true,
+          refPageNo: true,
+          translations: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.ReactionSelect;
+
+function formatReactionPreview(
+  reaction: Prisma.ReactionGetPayload<{ select: typeof reactionPreviewSelect }>,
+  locale: Locale,
+) {
+  const content = ensureReactionDoc(reaction.content, reaction.sections);
+  const legacyDescription = reaction.sections
+    .flatMap((section) => section.descriptions.map((description) => localizeField(description, "description", locale)))
+    .filter(Boolean)
+    .join("; ");
+
+  return {
+    id: reaction.id,
+    name: localizeField(reaction, "name", locale),
+    tags: reaction.tags.map((tag) => localizeField(tag, "name", locale)),
+    structureData: firstSchemeKekule(content) || reaction.sections[0]?.reactions[0]?.value || null,
+    description: getDocSummary(content) || reaction.contentText || legacyDescription,
+  };
+}
 
 // 1. Keyword Search
 router.get("/search/keyword", async (req, res) => {
@@ -41,6 +109,12 @@ router.get("/search/keyword", async (req, res) => {
               },
             },
             {
+              contentText: {
+                contains: String(term),
+                mode: "insensitive" as const,
+              },
+            },
+            {
               sections: {
                 some: {
                   descriptions: {
@@ -72,49 +146,11 @@ router.get("/search/keyword", async (req, res) => {
 
     const reactions = await prisma.reaction.findMany({
       where: whereClause,
-      select: {
-        id: true,
-        name: true,
-        translations: true,
-        tags: {
-          select: {
-            name: true,
-            translations: true,
-          },
-        },
-        status: true,
-        sections: {
-          select: {
-            reactions: { select: { value: true } },
-            descriptions: {
-              select: {
-                description: true,
-                translations: true,
-              },
-            },
-          },
-        },
-      },
+      select: reactionPreviewSelect,
       take: 50, // Limit results for performance
     });
 
-    const formattedData = reactions.map((reaction: any) => ({
-      id: reaction.id,
-      name: localizeField(reaction, "name", locale),
-      structureData: reaction.sections?.[0]?.reactions?.[0]?.value || null,
-      tags: reaction.tags.map((t: any) =>
-        localizeField(t, "name", locale),
-      ),
-      description:
-        reaction.sections
-          ?.flatMap((s: any) =>
-            s.descriptions?.map((d: any) =>
-              localizeField(d, "description", locale),
-            ),
-          )
-          .filter(Boolean)
-          .join("; ") || "",
-    }));
+    const formattedData = reactions.map((reaction) => formatReactionPreview(reaction, locale));
 
     res.json({ success: true, data: formattedData });
   } catch (error) {
@@ -165,40 +201,20 @@ router.post("/search/structure", async (req, res) => {
     const { molBlocks } = req.body as { molBlocks?: string[] };
     const locale = getLocale(req.query.lang);
 
-    if (!Array.isArray(molBlocks) || molBlocks.length === 0) {
-      return res
-        .status(400)
-        .json({ error: "No structure provided for search." });
+    if (!Array.isArray(molBlocks) || molBlocks.length === 0 ||
+        molBlocks.some((block) => typeof block !== "string" || !block.trim())) {
+      return res.status(400).json({ error: "No valid structure provided for search." });
     }
 
-    // Step 1: 取所有 APPROVED 反应及其 patterns→molecules
     const reactions = await prisma.reaction.findMany({
-      where: { status: "APPROVED" as const },
+      where: { status: "APPROVED" },
       select: {
         id: true,
-        name: true,
-        translations: true,
-        status: true,
-        tags: {
-          select: {
-            name: true,
-            translations: true,
-          },
-        },
         patterns: {
           select: {
-            id: true,
-            molecules: { select: { smarts: true, role: true } },
-          },
-        },
-        sections: {
-          select: {
-            reactions: { select: { value: true } },
-            descriptions: {
-              select: {
-                description: true,
-                translations: true,
-              },
+            molecules: {
+              where: { role: "反应物", smarts: { not: "" } },
+              select: { smarts: true },
             },
           },
         },
@@ -210,9 +226,7 @@ router.post("/search/structure", async (req, res) => {
       new Set(
         reactions.flatMap((r) =>
           r.patterns.flatMap((p) =>
-            p.molecules
-              .filter((m) => m.role === "反应物" && m.smarts)
-              .map((m) => m.smarts),
+            p.molecules.map((m) => m.smarts),
           ),
         ),
       ),
@@ -229,21 +243,18 @@ router.post("/search/structure", async (req, res) => {
     }
 
     const molCount = molBlocks.length;
-    const REACTANT_ROLES = new Set(["反应物"]);
 
     type Tier = "combination" | "and" | "or";
     const tierRank: Record<Tier, number> = { combination: 3, and: 2, or: 1 };
 
     // Step 3: 逐反应计算层级
-    const hits: Array<{ reaction: (typeof reactions)[number]; tier: Tier }> = [];
+    const hits: Array<{ id: string; tier: Tier }> = [];
 
     for (const reaction of reactions) {
       // 结构搜索只面向“反应物”：只有真正进入产物骨架的底物才参与结构匹配，
       // 反应试剂/催化剂不作为搜索条件。
       const allReactantSmarts = reaction.patterns.flatMap((p) =>
-        p.molecules
-          .filter((m) => REACTANT_ROLES.has(m.role) && m.smarts)
-          .map((m) => m.smarts),
+        p.molecules.map((m) => m.smarts),
       );
       if (allReactantSmarts.length === 0) continue;
 
@@ -259,9 +270,7 @@ router.post("/search/structure", async (req, res) => {
       // combination: 存在某 pattern，其「非空反应物」与用户分子数量相等，
       // 并且每个反应物都能被一个不同的用户分子命中（真正的完美匹配）。
       const combination = reaction.patterns.some((p) => {
-        const roleSmarts = p.molecules
-          .filter((m) => REACTANT_ROLES.has(m.role) && m.smarts)
-          .map((m) => m.smarts);
+        const roleSmarts = p.molecules.map((m) => m.smarts);
         return (
           roleSmarts.length === molCount &&
           coversAllRoles(roleSmarts, molCount, lookup)
@@ -269,32 +278,27 @@ router.post("/search/structure", async (req, res) => {
       });
 
       const tier: Tier = combination ? "combination" : and ? "and" : "or";
-      hits.push({ reaction, tier });
+      hits.push({ id: reaction.id, tier });
     }
 
-    // Step 4: 按层级排序并映射输出
+    if (hits.length === 0) return res.json({ success: true, data: [] });
     hits.sort((a, b) => tierRank[b.tier] - tierRank[a.tier]);
 
-    const formattedData = hits.map(({ reaction, tier }) => ({
-      id: reaction.id,
-      name: localizeField(reaction, "name", locale),
-      tags: reaction.tags.map((t: any) => localizeField(t, "name", locale)),
-      status: reaction.status,
-      matchTier: tier,
-      structureData: reaction.sections?.[0]?.reactions?.[0]?.value || null,
-      description:
-        reaction.sections
-          ?.flatMap((s: any) =>
-            s.descriptions?.map((d: any) =>
-              localizeField(d, "description", locale),
-            ),
-          )
-          .filter(Boolean)
-          .join("; ") || "",
-    }));
+    const previews = await prisma.reaction.findMany({
+      where: { status: "APPROVED", id: { in: hits.map(({ id }) => id) } },
+      select: reactionPreviewSelect,
+    });
+    const previewById = new Map(previews.map((reaction) => [reaction.id, reaction]));
+    const formattedData = hits.flatMap(({ id, tier }) => {
+      const reaction = previewById.get(id);
+      return reaction ? [{ ...formatReactionPreview(reaction, locale), status: reaction.status, matchTier: tier }] : [];
+    });
 
     res.json({ success: true, data: formattedData });
   } catch (error) {
+    if (error instanceof RDKitServiceError) {
+      return res.status(error.status).json({ success: false, error: error.message });
+    }
     console.error("Error in structure search:", error);
     res.status(500).json({ error: "Internal server error" });
   }
@@ -306,8 +310,8 @@ router.get("/:id", async (req, res) => {
     const { id } = req.params;
     const locale = getLocale(req.query.lang);
 
-    const reaction = await prisma.reaction.findUnique({
-      where: { id },
+    const reaction = await prisma.reaction.findFirst({
+      where: { id, status: "APPROVED" },
       include: {
         author: {
           select: { name: true },
@@ -324,6 +328,7 @@ router.get("/:id", async (req, res) => {
             reactions: true,
           },
         },
+        conditions: { orderBy: { position: "asc" } },
       },
     });
 
@@ -333,9 +338,19 @@ router.get("/:id", async (req, res) => {
 
     // 返回前按语言本地化：中文原文是 fallback，英文翻译来自 translations JSON；
     // 有限枚举值（mechanismType/form/sectionType/role）通过字典映射。
+    const content = ensureReactionDoc(reaction.content, reaction.sections);
+    const localizedContent = localizeReactionDoc(content, locale);
+
     const formattedReaction = {
       ...reaction,
       name: localizeField(reaction, "name", locale),
+      content: localizedContent,
+      contentText: reaction.contentText ?? getDocSummary(content, 100000),
+      schemaVersion: 3,
+      conditions: localizeConditionEntries(
+        conditionRowsToEntries(reaction.conditions),
+        locale,
+      ),
       mechanismType: localizeEnum(reaction.mechanismType, locale) ?? reaction.mechanismType,
       form: localizeEnum(reaction.form, locale) ?? reaction.form,
       tags: reaction.tags

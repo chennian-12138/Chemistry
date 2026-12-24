@@ -21,6 +21,7 @@ class ExpandRequest(BaseModel):
 
 class PrecursorSet(BaseModel):
     templateId: str
+    reactionId: str
     templateName: str
     templateSmarts: str
     precursors: List[str]
@@ -34,19 +35,19 @@ class ExpandResponse(BaseModel):
 
 
 @router.get("/health")
-async def health():
+def health():
     """健康检查 + 已加载模板数量（首次调用会触发模板加载）。"""
     return {"status": "ok", "templateCount": template_count()}
 
 
 @router.post("/reload-templates")
-async def reload_templates_route():
+def reload_templates_route():
     """清空模板缓存并从数据库重新加载（新反应审核通过后热刷，无需重启服务）。"""
     return {"status": "ok", "templateCount": reload_templates()}
 
 
 @router.post("/expand-one", response_model=ExpandResponse)
-async def expand_one_route(req: ExpandRequest):
+def expand_one_route(req: ExpandRequest):
     """对单个分子做一步逆合成展开，返回可用的断键方法与前驱体。"""
     result = expand_one(req.smiles, max_results=req.maxResults)
     if result.get("error"):
@@ -66,7 +67,7 @@ class MatchRoutesRequest(BaseModel):
 
 
 @router.post("/match-routes")
-async def match_routes_route(req: MatchRoutesRequest):
+def match_routes_route(req: MatchRoutesRequest):
     """结构搜索：返回候选分子中与 query 匹配的 id 列表。"""
     cands = [{"id": c.id, "smiles": c.smiles} for c in req.candidates]
     ids = match_molecules(req.query, req.mode, cands)

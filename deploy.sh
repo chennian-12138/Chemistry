@@ -20,6 +20,7 @@ set -euo pipefail
 
 # ============ 配置 ============
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$PROJECT_DIR/deploy/runtime.sh"
 DOMAIN="${DOMAIN:-}"
 DB_USER="${DB_USER:-chemapp}"
 DB_PASSWORD="${DB_PASSWORD:-}"
@@ -41,31 +42,28 @@ fi
 
 if [ -z "$DB_PASSWORD" ]; then
   DB_PASSWORD="$(openssl rand -base64 18 | tr '+/' '-_' | tr -d '=')"
-  info "已自动生成数据库密码: $DB_PASSWORD（保存在 backend/.env.production）"
+  info "已自动生成数据库密码，将写入 backend/.env.production"
 fi
 
-if [ -n "$DUMP_FILE" ] && [ ! -f "$DUMP_FILE" ]; then
-  fail "DUMP_FILE 不存在: $DUMP_FILE"
+if [ -n "$DUMP_FILE" ]; then
+  [ -s "$DUMP_FILE" ] || fail "DUMP_FILE 不存在或为空: $DUMP_FILE"
+  DUMP_FILE="$(realpath -- "$DUMP_FILE")"
 fi
+[[ "$DB_USER" =~ ^[a-z_][a-z0-9_]*$ ]] || fail "DB_USER 只能用小写字母、数字和下划线"
+[[ ! -e /www/wwwroot/current ]] || fail "已存在 current，现有服务器请使用 deploy/upgrade.sh"
 
 # ============ 1. 系统依赖 ============
 info "===== 1/7 安装系统依赖 ====="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 
-# Node 22（若已装且 >= 20 则跳过）
-if ! command -v node >/dev/null 2>&1 || [ "$(node -v | cut -d. -f1 | tr -d v)" -lt 20 ]; then
-  curl -fsSL https://deb.nodesource.com/setup_22.x | bash - || true
+apt-get install -y curl ca-certificates python3-venv
+if ! chemistry_node 2>/dev/null; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y nodejs
+  chemistry_node
 fi
 ok "Node: $(node -v)"
-
-if ! command -v pnpm >/dev/null 2>&1; then
-  npm install -g pnpm
-fi
-npm config set registry https://registry.npmmirror.com || true
-pnpm config set registry https://registry.npmmirror.com || true
-ok "pnpm: $(pnpm -v)"
 
 # PostgreSQL 16 + pgvector + Nginx
 apt-get install -y postgresql-16 postgresql-16-pgvector nginx || {
@@ -104,27 +102,36 @@ done
 
 # ============ 3. 建库建用户 ============
 info "===== 3/7 创建数据库 ====="
-if ! sudo -u postgres -p "$PG_PORT" psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='$DB_USER'" | grep -q 1; then
-  sudo -u postgres -p "$PG_PORT" psql -c "CREATE USER $DB_USER WITH PASSWORD '$DB_PASSWORD';"
+admin_psql=(sudo -u postgres psql -X -p "$PG_PORT" -v ON_ERROR_STOP=1)
+if ! "${admin_psql[@]}" -Atc "SELECT 1 FROM pg_roles WHERE rolname='$DB_USER'" | grep -q 1; then
+  # 通过标准输入传值，交给 PostgreSQL 转义标识符和密码。
+  encoded_password="$(printf '%s' "$DB_PASSWORD" | base64 -w0)"
+  "${admin_psql[@]}" <<SQL
+SELECT format('CREATE USER %I WITH PASSWORD %L', '$DB_USER',
+  convert_from(decode('$encoded_password', 'base64'), 'UTF8')) \gexec
+SQL
   ok "已创建用户 $DB_USER"
 fi
-if ! sudo -u postgres -p "$PG_PORT" psql -tAc "SELECT 1 FROM pg_database WHERE datname='chemistry'" | grep -q 1; then
-  sudo -u postgres -p "$PG_PORT" createdb -O "$DB_USER" chemistry
+if ! "${admin_psql[@]}" -Atc "SELECT 1 FROM pg_database WHERE datname='chemistry'" | grep -q 1; then
+  sudo -u postgres createdb -p "$PG_PORT" -O "$DB_USER" chemistry
   ok "已创建数据库 chemistry"
 fi
-sudo -u postgres -p "$PG_PORT" psql -d chemistry -c "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO $DB_USER; GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO $DB_USER; GRANT USAGE, CREATE ON SCHEMA public TO $DB_USER;"
-ok "数据库权限已配置"
+TABLE_COUNT=$("${admin_psql[@]}" -d chemistry -Atc "SELECT count(*) FROM pg_tables WHERE schemaname='public'")
+[[ "$TABLE_COUNT" == 0 ]] || fail "chemistry 已有数据，请改用 deploy/upgrade.sh"
+"${admin_psql[@]}" -d chemistry -c "CREATE EXTENSION IF NOT EXISTS vector; GRANT USAGE, CREATE ON SCHEMA public TO $DB_USER;"
 
 # ============ 4. 后端 ============
 info "===== 4/7 部署后端 ====="
 cd "$PROJECT_DIR/backend"
-npm install
+npm ci --include=dev --no-audit --no-fund
 
 # 写 .env.production（不覆盖已存在的）
 if [ ! -f .env.production ]; then
   BETTER_AUTH_SECRET="$(openssl rand -base64 32)"
+  url_password="$(DB_PASSWORD="$DB_PASSWORD" node -p 'encodeURIComponent(process.env.DB_PASSWORD)')"
+  install -m 600 /dev/null .env.production
   cat > .env.production << EOF
-DATABASE_URL="postgresql://$DB_USER:$DB_PASSWORD@localhost:$PG_PORT/chemistry?schema=public"
+DATABASE_URL="postgresql://$DB_USER:$url_password@localhost:$PG_PORT/chemistry?schema=public"
 BETTER_AUTH_SECRET=$BETTER_AUTH_SECRET
 BETTER_AUTH_URL=https://$DOMAIN
 FRONTEND_URL=https://$DOMAIN
@@ -148,8 +155,18 @@ else
   warn "backend/.env.production 已存在，跳过生成（如需更新请手动编辑）"
 fi
 
-export NODE_ENV=production
-npx prisma generate
+export NODE_ENV=production CHEM_ENV_FILE="$PROJECT_DIR/backend/.env.production"
+chemistry_config
+chemistry_database
+node -e '
+  const u = new URL(process.env.DATABASE_URL);
+  if (!["localhost", "127.0.0.1"].includes(u.hostname) || (u.port || "5432") !== process.argv[1] ||
+      u.pathname !== "/chemistry" || u.username !== process.argv[2] || u.searchParams.has("host")) {
+    throw new Error("backend/.env.production 的数据库与安装目标不一致");
+  }
+' "$PG_PORT" "$DB_USER"
+psql -X -w -d "$PGURL" -v ON_ERROR_STOP=1 -c 'SELECT current_database(),current_user'
+node_modules/.bin/prisma generate
 
 # Python 服务
 cd "$PROJECT_DIR/backend/python_service"
@@ -163,21 +180,13 @@ ok "Python 依赖已装（含 RDKit）"
 # ============ 5. 数据（dump 恢复 或 建表） ============
 info "===== 5/7 数据库数据 ====="
 cd "$PROJECT_DIR/backend"
-TABLE_COUNT=$(sudo -u postgres -p "$PG_PORT" psql -d chemistry -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'" || echo 0)
 if [ -n "$DUMP_FILE" ]; then
-  info "恢复数据从 $DUMP_FILE ..."
-  gzip -t "$DUMP_FILE" 2>/dev/null && gunzip -k -c "$DUMP_FILE" > /tmp/chemistry_restore.dump || cp "$DUMP_FILE" /tmp/chemistry_restore.dump
-  sudo -u postgres -p "$PG_PORT" pg_restore -d chemistry --no-owner /tmp/chemistry_restore.dump || warn "pg_restore 有警告，继续（检查日志确认关键表是否恢复）"
-  sudo -u postgres -p "$PG_PORT" psql -d chemistry -c "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO $DB_USER; GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO $DB_USER; GRANT USAGE, CREATE ON SCHEMA public TO $DB_USER;"
-  ok "数据恢复完成"
-elif [ "$TABLE_COUNT" -eq 0 ]; then
-  info "空库，执行 prisma db push 建表..."
-  export NODE_ENV=production
-  npx prisma db push
-  ok "数据表已创建"
+  bash "$PROJECT_DIR/deploy/restore-db.sh" "$DUMP_FILE"
 else
-  ok "数据库已有 $TABLE_COUNT 张表，跳过建表"
+  info "新空库，根据 Prisma 模型初始化表"
+  node_modules/.bin/prisma db push
 fi
+bash "$PROJECT_DIR/deploy/migrate-db.sh" --apply
 
 # ============ 6. systemd 服务 ============
 info "===== 6/7 配置 systemd 服务 ====="
@@ -208,6 +217,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=$PROJECT_DIR/backend/python_service
+EnvironmentFile=$PROJECT_DIR/backend/.env.production
 ExecStart=$PROJECT_DIR/backend/python_service/.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 5000
 Restart=always
 RestartSec=3
@@ -232,9 +242,6 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable --now chem-python chem-backend chem-frontend
-
 # ============ 7. 前端构建 ============
 info "===== 7/7 构建前端 ====="
 cd "$PROJECT_DIR/frontend"
@@ -244,11 +251,12 @@ NEXT_PUBLIC_BETTER_AUTH_URL=https://$DOMAIN
 FRONTEND_URL=https://$DOMAIN
 EOF
 fi
-pnpm install
-pnpm build
+export NEXT_PUBLIC_BETTER_AUTH_URL="${NEXT_PUBLIC_BETTER_AUTH_URL:-$BETTER_AUTH_URL}"
+bash "$PROJECT_DIR/deploy/build-frontend.sh"
 
-# 前端构建后需要重启（.next 更新）
-systemctl restart chem-frontend
+systemctl daemon-reload
+systemctl enable chem-python chem-backend chem-frontend
+systemctl restart chem-python chem-backend chem-frontend
 
 # ============ Nginx（可选） ============
 if [ "$SKIP_NGINX" = "1" ]; then
@@ -260,6 +268,7 @@ server {
     listen 80;
     listen [::]:80;
     server_name $DOMAIN;
+    client_max_body_size 6m;
 
     location /uploads/ {
         proxy_pass http://127.0.0.1:8000;

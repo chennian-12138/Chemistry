@@ -1,25 +1,51 @@
-// 本文件为直接导入/home/chennian/myProjects/Chemistry/frontend/app/dashboard/dataup/page.tsx的文件
-// 本文件将该目录下所有的组件整合，处理提交逻辑。
-// 使用React-hook-form，zod进行进行处理。
+// 数据上传：单篇反应正文 + 元数据 + SMARTS 模式。
+// 正文是一个 Tiptap 文档（reactionSection / reactionScheme），不再按“反应式数组 + 描述数组”分离。
 
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "@/lib/auth-client";
 import { useRequireAuth } from "@/hooks/use-require-auth";
 import { useForm, FormProvider } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldSet } from "@/components/ui/field";
-import { Card, CardHeader, CardTitle, CardAction } from "@/components/ui/card";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 
-import { dataupSchema, type DataupSchema } from "@/types/dataup-shema";
+import {
+  dataupSchema,
+  type DataupSchema,
+  type DataupPayload,
+} from "@/types/dataup-shema";
+import {
+  docToText,
+  emptyReactionDoc,
+  hasDocContent,
+  normalizeReactionDoc,
+  pruneEmptySchemes,
+  type ReactionDoc,
+} from "@/types/reaction-doc";
+import { normalizeConditionEntries } from "@/types/reaction-conditions";
 import { useDataUpActions } from "@/hooks/use-dataup-action";
 import ReactionMetaData from "./ReactionMetaData";
 import SMARTSModuleData from "./SMARTSModuleData";
-import ReactionDiscriptions from "./ReactionDiscriptions";
+import { ReactionDocumentEditor } from "@/components/reaction-editor/ReactionDocumentEditor";
 import { createReaction, updateReaction, uploadDraft } from "@/lib/api";
 import { toast } from "sonner";
 import { ListPlus, AlertCircle } from "lucide-react";
+
+function newDraftId(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return "draft_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+}
 
 // 默认空值
 const defaultValues: DataupSchema = {
@@ -28,6 +54,7 @@ const defaultValues: DataupSchema = {
     mechanismType: "其他",
     form: "其他",
     tags: "",
+    conditions: [],
   },
   smartsPatterns: [
     {
@@ -43,37 +70,23 @@ const defaultValues: DataupSchema = {
       ],
     },
   ],
-  reactionSections: [
-    {
-      sectionType: "通式与概述",
-      temperature: "-",
-      pressure: "-",
-      duration: "-",
-      concentration: "-",
-      solvent: "-",
-      microwave: "-",
-      acidityBasicity: "-",
-      hydro: "-",
-      reactions: [{ value: "" }],
-      descriptions: [
-        {
-          description: "",
-          refPageNo: "",
-        },
-      ],
-    },
-  ],
+  schemaVersion: 3,
 };
 
 export default function DataUp() {
   const { data: session } = useSession();
   const { requireAuth, loginPrompt } = useRequireAuth();
   const [showWelcome, setShowWelcome] = useState(false);
+  const [docVersion, setDocVersion] = useState(0);
+
+  const docRef = useRef<ReactionDoc>(emptyReactionDoc());
+  const contentDirtyRef = useRef(false);
+  const draftIdRef = useRef<string>(newDraftId());
 
   useEffect(() => {
     if (session?.user) {
       const userRole = (session.user as any)?.role?.toLowerCase();
-      const storageKey = `dataupVisited_${session.user.id}`;
+      const storageKey = "dataupVisited_" + session.user.id;
       if (
         (userRole === "user" || !userRole) &&
         !localStorage.getItem(storageKey)
@@ -92,12 +105,52 @@ export default function DataUp() {
 
   const { register, unregister } = useDataUpActions();
 
+  const setEditorContent = useCallback((next: ReactionDoc) => {
+    docRef.current = next;
+    contentDirtyRef.current = false;
+    setDocVersion((version) => version + 1);
+  }, []);
+
+  const handleDocChange = useCallback((next: ReactionDoc) => {
+    docRef.current = next;
+    contentDirtyRef.current = true;
+  }, []);
+
   const handleLoadData = useCallback(
-    (data: DataupSchema) => {
-      methods.reset(data);
+    (data: any) => {
+      const content = normalizeReactionDoc(data?.content, data?.reactionSections);
+      const {
+        content: _content,
+        reactionSections: _sections,
+        contentText: _contentText,
+        schemaVersion: _schemaVersion,
+        draftId,
+        ...rest
+      } = data ?? {};
+
+      methods.reset({
+        ...rest,
+        meta: {
+          ...(rest.meta ?? {}),
+          // 新草稿是条件数组；旧草稿可能是对象或只在小节里，统一归一化。
+          conditions: normalizeConditionEntries(
+            rest.meta?.conditions,
+            data?.reactionSections,
+          ),
+        },
+      } as DataupSchema);
+      draftIdRef.current =
+        typeof draftId === "string" && draftId ? draftId : newDraftId();
+      setEditorContent(content);
     },
-    [methods],
+    [methods, setEditorContent],
   );
+
+  const handleReset = useCallback(() => {
+    methods.reset(defaultValues);
+    draftIdRef.current = newDraftId();
+    setEditorContent(emptyReactionDoc());
+  }, [methods, setEditorContent]);
 
   const handleSubmit = useCallback(async () => {
     if (!requireAuth()) return;
@@ -105,6 +158,11 @@ export default function DataUp() {
 
     if (!data.meta.name?.trim()) {
       toast.error("请填写反应名称", { position: "top-center" });
+      return;
+    }
+
+    if (!Array.isArray(data.smartsPatterns) || data.smartsPatterns.length === 0) {
+      toast.error("请至少添加一个 SMARTS 反应模式", { position: "top-center" });
       return;
     }
 
@@ -133,30 +191,9 @@ export default function DataUp() {
 
     if (hasUnvalidatedSMARTS) {
       toast.error("请校验所有SMARTS模式", { position: "top-center" });
-      console.log("=== SMARTS 验证状态检查 ===");
-      data.smartsPatterns.forEach((pattern, pIdx) => {
-        console.log(`\n--- 模式 ${pIdx + 1} ---`);
-
-        pattern.patternReactants.forEach((r, i) => {
-          console.log(
-            `反应物${i + 1}: smarts="${r.smarts}", validated=${r.validated}`,
-          );
-        });
-        pattern.patternRegents.forEach((r, i) => {
-          console.log(
-            `试剂${i + 1}: smarts="${r.smarts}", validated=${r.validated}`,
-          );
-        });
-        pattern.patternProducts.forEach((r, i) => {
-          console.log(
-            `产物${i + 1}: smarts="${r.smarts}", validated=${r.validated}`,
-          );
-        });
-      });
       return;
     }
 
-    // 检查反应预测校验
     let hasUnvalidatedPrediction = false;
     for (const pattern of data.smartsPatterns) {
       if (!pattern.reactionPredictValidated) {
@@ -172,8 +209,16 @@ export default function DataUp() {
       return;
     }
 
+    const content = pruneEmptySchemes(docRef.current);
+    if (!hasDocContent(content)) {
+      toast.error("请填写反应正文，至少写一段文字或插入一张反应式", {
+        position: "top-center",
+      });
+      return;
+    }
+
     try {
-      const dataToSubmit = {
+      const dataToSubmit: DataupPayload = {
         ...data,
         smartsPatterns: data.smartsPatterns.map(
           ({ reactionPredictValidated, ...pattern }) => ({
@@ -189,19 +234,23 @@ export default function DataUp() {
             ),
           }),
         ),
+        content,
+        contentText: docToText(content),
+        schemaVersion: 3,
       };
 
-      // 判断是更新还是新建
       const result = data.id
-        ? await updateReaction(data.id, dataToSubmit) // 更新
-        : await createReaction(dataToSubmit); // 新建
+        ? await updateReaction(data.id, dataToSubmit)
+        : await createReaction(dataToSubmit);
 
       if (result.success) {
         toast.success(data.id ? "修改成功！等待审核" : "提交成功！等待审核", {
           position: "top-center",
         });
       } else {
-        toast.error("提交失败：" + result.error, { position: "top-center" });
+        toast.error("提交失败：" + (result.error || "未知错误"), {
+          position: "top-center",
+        });
       }
     } catch {
       toast.error("提交失败，请检查网络", { position: "top-center" });
@@ -210,60 +259,99 @@ export default function DataUp() {
 
   const handleExport = useCallback(() => {
     const data = methods.getValues();
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
+    const payload = {
+      ...data,
+      content: docRef.current,
+      contentText: docToText(docRef.current),
+      schemaVersion: 3,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${data.meta.name || "reaction"}.json`;
+    a.download = (data.meta.name || "reaction") + ".json";
     a.click();
+    URL.revokeObjectURL(url);
   }, [methods]);
 
   const handleSaveDraft = useCallback(
     async (silent?: boolean) => {
       const data = methods.getValues();
+      const content = docRef.current;
       const storageKey = session?.user?.id
-        ? `dataup_draft_history_${session.user.id}`
+        ? "dataup_draft_history_" + session.user.id
         : "dataup_draft_history_default";
 
       const draftsStr = localStorage.getItem(storageKey);
       let drafts: any[] = [];
       try {
-        if (draftsStr) drafts = JSON.parse(draftsStr);
-      } catch (e) {}
+        if (draftsStr) {
+          const parsed = JSON.parse(draftsStr);
+          drafts = Array.isArray(parsed) ? parsed : [];
+        }
+      } catch {
+        drafts = [];
+      }
 
       const reactionName = data.meta.name?.trim() || "未命名草稿";
+      const fullData = {
+        ...data,
+        content,
+        contentText: docToText(content),
+        schemaVersion: 3,
+        draftId: draftIdRef.current,
+      };
 
       const existingIdx = drafts.findIndex(
-        (d: any) =>
-          (data.id && d.fullData.id === data.id) ||
-          (d.name === reactionName && reactionName !== "未命名草稿"),
+        (draft: any) =>
+          (data.id && draft.fullData?.id === data.id) ||
+          (draftIdRef.current && draft.draftId === draftIdRef.current) ||
+          (data.draftId && draft.draftId === data.draftId) ||
+          (reactionName !== "未命名草稿" && draft.name === reactionName),
       );
 
-      // Local storage mechanism
       if (existingIdx !== -1) {
-        drafts[existingIdx].fullData = data;
-        drafts[existingIdx].updatedAt = Date.now();
-      } else {
-        drafts.push({
-          draftId: Date.now().toString(),
+        drafts[existingIdx] = {
+          ...drafts[existingIdx],
+          draftId: draftIdRef.current,
           name: reactionName,
           updatedAt: Date.now(),
-          fullData: data,
+          fullData,
+        };
+      } else {
+        drafts.push({
+          draftId: draftIdRef.current,
+          name: reactionName,
+          updatedAt: Date.now(),
+          fullData,
         });
       }
-      localStorage.setItem(storageKey, JSON.stringify(drafts));
+
+      let localSaved = true;
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(drafts));
+      } catch {
+        localSaved = false;
+      }
+      contentDirtyRef.current = false;
 
       if (!silent) {
-        // 本地草稿已在上方保存；只有云端暂存需要登录
         if (!requireAuth()) return;
         try {
-          // Also upload to DB
-          await uploadDraft(data.id, reactionName, data);
-          toast.success("云端暂存成功！", { position: "top-center" });
-        } catch (e) {
-          toast.error("云端暂存失败，已保存在本地", { position: "top-center" });
+          await uploadDraft(data.id, reactionName, fullData);
+          toast.success(
+            localSaved ? "云端暂存成功！" : "云端暂存成功，但本地草稿空间不足",
+            { position: "top-center" },
+          );
+        } catch {
+          toast.error(
+            localSaved
+              ? "云端暂存失败，已保存在本地"
+              : "云端暂存失败，且本地草稿空间不足",
+            { position: "top-center" },
+          );
         }
       }
     },
@@ -272,62 +360,48 @@ export default function DataUp() {
 
   useEffect(() => {
     register({
-      reset: () => methods.reset(defaultValues),
+      reset: handleReset,
       exportJSON: handleExport,
       submit: handleSubmit,
-      loadData: (data: DataupSchema) => methods.reset(data),
+      loadData: (data) => handleLoadData(data),
       saveDraft: handleSaveDraft,
     });
 
     return () => unregister();
   }, [
-    methods,
     register,
     unregister,
     handleSubmit,
     handleExport,
     handleLoadData,
     handleSaveDraft,
+    handleReset,
   ]);
 
-  // Check for existing draft on mount and Setup 1-minute auto-save
+  // 每分钟自动暂存；正文是受控 ref，所以额外检查 contentDirty。
   useEffect(() => {
-    const storageKey = session?.user?.id
-      ? `dataup_draft_history_${session.user.id}`
-      : "dataup_draft_history_default";
-    const draftsStr = localStorage.getItem(storageKey);
-
-    let hasDrafts = false;
-    try {
-      if (draftsStr && JSON.parse(draftsStr).length > 0) hasDrafts = true;
-    } catch {}
-
-    // Setup 1-minute auto-save
-    // "只要当前DataUp上有了输入内容就开始计时", so we check if the form is dirty inside the interval
-    // If dirty, auto-save every 1 minute.
     const timer = setInterval(() => {
       const isDirty = Object.keys(methods.formState.dirtyFields).length > 0;
-      if (isDirty) {
+      if (isDirty || contentDirtyRef.current) {
         handleSaveDraft(true);
       }
     }, 60000);
 
     return () => clearInterval(timer);
-  }, [session, methods, handleSaveDraft]);
+  }, [methods, handleSaveDraft]);
 
   return (
     <>
       {loginPrompt}
       {showWelcome && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="bg-white p-8 rounded-xl shadow-2xl max-w-md text-center space-y-6 mx-4">
+          <div className="mx-4 max-w-md space-y-6 rounded-xl bg-white p-8 text-center shadow-2xl">
             <h2 className="text-2xl font-bold text-gray-800">
               欢迎来到 DataUp
             </h2>
-            <p className="text-gray-600 leading-relaxed">
-              您可以在这里输入您没有搜索到的化学式，我们核验后会将其录入到我们的数据库中！
-              <br />
-              感谢您为我校化学事业做出的一份贡献！
+            <p className="leading-relaxed text-gray-600">
+              现在可以把反应写成一整篇文章：文字、反应式、机理和实例自由穿插，
+              不再被固定的「反应式 + 描述」结构限制。
             </p>
             <Button
               size="lg"
@@ -339,35 +413,41 @@ export default function DataUp() {
           </div>
         </div>
       )}
+
       <FormProvider {...methods}>
-        <form className="space-y-8 max-w-6xl mx-auto p-6">
+        <form
+          className="mx-auto max-w-6xl space-y-8 p-6"
+          onSubmit={(event) => event.preventDefault()}
+        >
           {methods.watch("id") && (
-            <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 p-4 rounded-lg flex flex-col gap-2 relative shadow-sm">
-              <div className="flex items-center gap-2 font-semibold text-base">
-                <AlertCircle className="w-5 h-5" />
+            <div className="relative flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-800 shadow-sm dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+              <div className="flex items-center gap-2 text-base font-semibold">
+                <AlertCircle className="h-5 w-5" />
                 正在修改退回的反应草稿
               </div>
-              <p className="text-sm opacity-90 pl-7">
+              <p className="pl-7 text-sm opacity-90">
                 请仔细参考审核人员的意见进行修改，重新提交后将重新进入审核队列。
               </p>
               {methods.watch("reviewInfo")?.rejectionReason && (
-                <div className="mt-2 ml-7 bg-white dark:bg-black/40 border border-amber-100 dark:border-amber-900/50 p-3 rounded-md text-sm">
-                  <span className="font-semibold mr-2">审核意见:</span>
+                <div className="ml-7 mt-2 rounded-md border border-amber-100 bg-white p-3 text-sm dark:border-amber-900/50 dark:bg-black/40">
+                  <span className="mr-2 font-semibold">审核意见:</span>
                   {methods.watch("reviewInfo")?.rejectionReason}
                 </div>
               )}
             </div>
           )}
+
           <FieldSet className="w-full!">
             <FieldGroup>
               <Field>
                 {/* 第一部分：反应元数据 */}
                 <ReactionMetaData />
               </Field>
-              {/* 第三部分：SMARTS 模式（动态数组） */}
+
+              {/* 第二部分：SMARTS 模式（动态数组） */}
               <Card>
                 <CardHeader>
-                  <div className="flex justify-between items-center">
+                  <div className="flex items-center justify-between">
                     <CardTitle>SMARTS 反应模式</CardTitle>
                     <CardAction
                       onClick={() => {
@@ -391,7 +471,7 @@ export default function DataUp() {
                       }}
                     >
                       <Button type="button" variant="outline" size="sm">
-                        <ListPlus className="w-4 h-4" />
+                        <ListPlus className="h-4 w-4" />
                         添加反应模式
                       </Button>
                     </CardAction>
@@ -417,63 +497,23 @@ export default function DataUp() {
                 ))}
               </Card>
 
+              {/* 第三部分：整篇反应正文（Word 页面） */}
               <Card>
                 <CardHeader>
-                  <div className="flex justify-between items-center">
-                    <CardTitle>反应描述</CardTitle>
-                    <CardAction
-                      onClick={() => {
-                        const currentSections =
-                          methods.getValues("reactionSections");
-                        methods.setValue("reactionSections", [
-                          ...currentSections,
-                          {
-                            sectionType: "通式与概述", // 默认类型
-                            temperature: "-",
-                            pressure: "-",
-                            duration: "-",
-                            concentration: "-",
-                            solvent: "-",
-                            microwave: "-",
-                            acidityBasicity: "-",
-                            hydro: "-",
-                            reactions: [{ value: "" }],
-                            descriptions: [
-                              {
-                                description: "",
-                                refPageNo: "",
-                              },
-                            ],
-                          },
-                        ]);
-                      }}
-                    >
-                      <Button type="button" variant="outline" size="sm">
-                        <ListPlus className="w-4 h-4" />
-                        添加反应介绍
-                      </Button>
-                    </CardAction>
-                  </div>
+                  <CardTitle>反应正文</CardTitle>
+                  <CardDescription>
+                    用标题组织文章，选中多段可统一排版。反应式可添加图注和参考出处。
+                  </CardDescription>
                 </CardHeader>
-
-                {methods.watch("reactionSections").map((_, index) => (
-                  <ReactionDiscriptions
-                    key={index}
-                    index={index}
-                    onRemove={
-                      methods.watch("reactionSections").length > 1
-                        ? () => {
-                            const current =
-                              methods.getValues("reactionSections");
-                            methods.setValue(
-                              "reactionSections",
-                              current.filter((_, i) => i !== index),
-                            );
-                          }
-                        : undefined
-                    }
+                <CardContent className="p-3 md:p-5">
+                  <ReactionDocumentEditor
+                    key={docVersion}
+                    value={docRef.current}
+                    onChange={handleDocChange}
+                    title={methods.watch("meta.name") || "未命名反应"}
+                    framed={false}
                   />
-                ))}
+                </CardContent>
               </Card>
             </FieldGroup>
           </FieldSet>

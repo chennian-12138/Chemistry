@@ -2,6 +2,8 @@ import { Router } from "express";
 import { prisma } from "../../lib/prisma";
 import { requireAdmin, requireSuperAdmin } from "../../lib/guard";
 
+import { featureTrend, reactionStatusCounts } from "../services/statistics";
+
 const router = Router();
 
 const ROLE_NAMES = { USER: "普通用户", ADMIN: "管理员", SUPERADMIN: "超级管理员" } as const;
@@ -261,91 +263,31 @@ router.get("/overview", async (req, res) => {
     const userId = await requireAdmin(req, res);
     if (!userId) return;
 
-    const [totalUsers, totalReactions, totalApproved, totalPending, totalRejected, totalPapers, totalConversations, totalTags] =
-      await Promise.all([
-        prisma.user.count(),
-        prisma.reaction.count(),
-        prisma.reaction.count({ where: { status: "APPROVED" } }),
-        prisma.reaction.count({ where: { status: "PENDING" } }),
-        prisma.reaction.count({ where: { status: "REJECTED" } }),
-        prisma.paper.count(),
-        prisma.conversation.count(),
-        prisma.reactionTag.count(),
-      ]);
-
-    // 近 30 天新增
     const since30 = new Date();
     since30.setDate(since30.getDate() - 30);
-    const [newUsers30d, newReactions30d, reviewed30d] = await Promise.all([
+    const [totalUsers, status, totalPapers, totalConversations, totalTags,
+      newUsers30d, newReactions30d, reviewed30d, trend] = await Promise.all([
+      prisma.user.count(),
+      reactionStatusCounts(),
+      prisma.paper.count(),
+      prisma.conversation.count(),
+      prisma.reactionTag.count(),
       prisma.user.count({ where: { createdAt: { gte: since30 } } }),
       prisma.reaction.count({ where: { createdAt: { gte: since30 } } }),
       prisma.review.count({ where: { createdAt: { gte: since30 } } }),
+      featureTrend(),
     ]);
-
-    // 近 6 个月各功能使用趋势（基于 BrowsingHistory.type，平台维度）
-    const months: { name: string; start: Date; end: Date }[] = [];
-    const cursor = new Date();
-    cursor.setMonth(cursor.getMonth() - 5);
-    cursor.setDate(1);
-    cursor.setHours(0, 0, 0, 0);
-    for (let i = 0; i < 6; i++) {
-      months.push({
-        name: `${cursor.getMonth() + 1}月`,
-        start: new Date(cursor),
-        end: new Date(
-          cursor.getFullYear(),
-          cursor.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        ),
-      });
-      cursor.setMonth(cursor.getMonth() + 1);
-    }
-
-    const monthlyGroups = await Promise.all(
-      months.map((m) =>
-        prisma.browsingHistory.groupBy({
-          by: ["type"],
-          where: { createdAt: { gte: m.start, lte: m.end } },
-          _count: { type: true },
-        }),
-      ),
-    );
-
-    const FEATURE_TYPES = [
-      "AI_CHAT",
-      "RETRO_SYNTHESIS",
-      "REACTDIC",
-      "PAPER",
-    ] as const;
-    const featureTrend = monthlyGroups.map((groups, i) => {
-      const map: Record<string, number> = {};
-      for (const g of groups) map[g.type] = g._count.type;
-      const monthName = months[i]?.name ?? "";
-      const row: Record<string, string | number> = { name: monthName };
-      for (const type of FEATURE_TYPES) row[type] = map[type] ?? 0;
-      return row;
-    });
 
     res.json({
       success: true,
       data: {
         users: { total: totalUsers, new30d: newUsers30d },
-        reactions: {
-          total: totalReactions,
-          approved: totalApproved,
-          pending: totalPending,
-          rejected: totalRejected,
-          new30d: newReactions30d,
-        },
+        reactions: { ...status, new30d: newReactions30d },
         papers: { total: totalPapers },
         conversations: { total: totalConversations },
         tags: { total: totalTags },
         review: { reviewed30d },
-        featureTrend,
+        featureTrend: trend,
       },
     });
   } catch (error) {

@@ -1,11 +1,61 @@
+# 依赖与构建产物
+node_modules/
+.next/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.tsbuildinfo
+*.log
+
+# 本地环境变量（保留 .env.example 模板）
+.env
+.env.*
+!.env.example
+
+# 本地工具与临时目录
 .omo/
+.codegraph
+.tpl_import/
+.word-project-docs/
+.word-patch/
+
+# 非项目材料（软著申报、结题材料等）
+/软著申报/
+/结题书.md
+/实验记录_Git提交总结.md
+
+# 数据库备份与导出的数据
+*.dump
+*.dump.gz
+*.sql.gz
+local_*.dump
+chemistry_*.dump
+chemistry_*.dump.gz
+chemistry_*.sql.gz
+data.gz
+
+# 前端本地编辑器包：只提交当前 package.json 使用的版本
+/frontend/vendor/hc-kekule-plus.js-*.tgz
+/frontend/vendor/hcqr.js-*.tgz
+!/frontend/vendor/hcqr.js-1.0.0-beta.8.tgz
+
+# 旧版/上游编辑器源码与本地开发目录（体积大，不随项目发布）
+/editor/
+/hc-kekule-plus.js/
+/Kekule.js/
+
+# 本地分析与回滚产物
+/reaction-status-rollback-*.csv
+/target_molecule.png
+
+# 项目原有忽略项
+deploy/dist/
 backend/data/extracted
 backend/data/organized
 backend/data/raw
 backend/data/pilot_ch4_reactions.json
+backend/data/retrorules_uspto_templates_v3.1.0.csv.gz
 organic_chemistry_001.md
 organic_chemistry_002.md
-data.gz
 chembook_002.pdf
-.word-project-docs
-.word-patch

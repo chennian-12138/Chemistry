@@ -7,7 +7,7 @@ import os
 import json
 import uuid
 from contextlib import contextmanager
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import psycopg2
 import psycopg2.extras
@@ -24,9 +24,9 @@ def _conn_params() -> dict:
     return dict(
         host=r.hostname,
         port=r.port or 5432,
-        user=r.username,
-        password=r.password,
-        dbname=dbname,
+        user=unquote(r.username) if r.username else None,
+        password=unquote(r.password) if r.password else None,
+        dbname=unquote(dbname),
     )
 
 

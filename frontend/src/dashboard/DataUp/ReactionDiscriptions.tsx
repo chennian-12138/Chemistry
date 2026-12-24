@@ -1,3 +1,5 @@
+// @deprecated v2 数据上传已改为单文档编辑器（ReactionDocumentEditor）；
+// 本组件不再被 DataUp 使用，仅保留作旧结构参考，后续可删除。
 "use client";
 import {
   Field,
@@ -18,7 +20,7 @@ import { CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
 import { Button } from "@/components/ui/button";
-import Composer from "@/components/kekule-react/composer";
+import { Composer } from "hcqr.js";
 import { X, Plus, Trash2 } from "lucide-react";
 import { useDataUpActions } from "@/hooks/use-dataup-action";
 
@@ -212,7 +214,7 @@ export default function ReactionDiscriptions({ index, onRemove }: Props) {
                       control={control}
                       render={({ field }) => (
                         <RichTextEditor
-                          value={field.value}
+                          value={field.value ?? ""}
                           onChange={field.onChange}
                           onFocus={() => {
                             if (actions.isAvailable) {

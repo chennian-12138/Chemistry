@@ -8,13 +8,47 @@ model Reaction {
   authorId      String
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
+  /// v2 富文本正文：整个反应一篇 Tiptap/ProseMirror 文档（JSON）。
+  /// 旧数据由 reaction_section / section_reaction / section_description 组装后回填。
+  content       Json?
+  /// 正文纯文本投影，用于关键词搜索、列表摘要与 RAG。
+  contentText   String?
+  /// 正文结构版本：1 = 旧的分段数组，2 = 单文档（小节容器），3 = 单文档（标题控制结构）。
+  schemaVersion Int               @default(3)
+  /// @deprecated v4 起条件改为 conditions 子表；旧列仅保留在库中，不再读写。
+  temperature     String?
+  pressure        String?
+  duration        String?
+  concentration   String?
+  solvent         String?
+  microwave       String?
+  acidityBasicity String?
+  hydro           String?
   author        User              @relation(fields: [authorId], references: [id])
   tags          ReactionTag[]
   patterns      ReactionPattern[]
   sections      ReactionSection[]
+  conditions    ReactionCondition[]
   reviews       Review[]
 
   @@map("reaction")
+}
+
+/// 反应条件条目（v4）：一条条件一行。
+/// 内置条件用 key 标识（temperature / light / ...）；
+/// 自定义条件用 key = "custom" + label 存名称。
+model ReactionCondition {
+  id         String   @id @default(cuid())
+  reactionId String
+  key        String
+  label      String?
+  value      String?
+  position   Int      @default(0)
+  reaction   Reaction @relation(fields: [reactionId], references: [id], onDelete: Cascade)
+
+  @@index([reactionId])
+  @@index([key, value])
+  @@map("reaction_condition")
 }
 
 model ReactionTag {

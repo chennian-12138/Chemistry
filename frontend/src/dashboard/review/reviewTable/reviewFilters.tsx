@@ -1,258 +1,132 @@
 "use client";
 
-import { Table as ReactTable } from "@tanstack/react-table";
-import { REVIEW_STATUS_CONFIG } from "./reviewConfig";
-import type { ReviewItem } from "./reviewColumns";
+import type { Table } from "@tanstack/react-table";
+import type { DateRange } from "react-day-picker";
+import { format } from "date-fns";
+import { zhCN } from "date-fns/locale";
+import { Atom, CalendarDays, Check, ChevronDown, UsersRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Combobox,
-  ComboboxChips,
-  ComboboxChip,
-  ComboboxEmpty,
-  ComboboxContent,
-  ComboboxList,
-  ComboboxItem,
-  ComboboxValue,
-  ComboboxChipsInput,
-  useComboboxAnchor,
-} from "@/components/ui/combobox";
 import { Calendar } from "@/components/ui/calendar";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import { CalendarDays, UsersRound, Info, X, Atom } from "lucide-react";
-import { format } from "date-fns";
-import { Fragment } from "react";
-import { DateRange } from "react-day-picker";
+  Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList,
+} from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
+import { REVIEW_STATUS_CONFIG } from "./reviewConfig";
+import type { ReviewItem } from "./reviewColumns";
 
-// 与 dataup-shema.ts 的 mechanismTypes 保持一致
-const MECHANISM_TYPES = [
-  "其他",
-  "自由基反应",
-  "电性反应——亲电反应",
-  "电性反应——亲核反应",
-  "电环化反应",
-];
+type Props = { table: Table<ReviewItem> };
 
-/** 机理类型多选筛选 */
-export function MechanismFilter({ table }: { table: ReactTable<ReviewItem> }) {
-  const anchor = useComboboxAnchor();
-  const column = table.getColumn("mechanismType");
-  const selected = (column?.getFilterValue() as string[]) || [];
-
-  return (
-    <div className="flex items-center gap-2">
-      <Atom className="w-4 h-4 text-muted-foreground shrink-0" />
-      <Combobox
-        multiple
-        autoHighlight
-        items={MECHANISM_TYPES}
-        value={selected}
-        onValueChange={(values) => {
-          column?.setFilterValue(values.length ? values : undefined);
-        }}
-      >
-        <ComboboxChips ref={anchor} className="min-w-[150px] w-auto bg-background">
-          <ComboboxValue>
-            {(values) => (
-              <Fragment>
-                {values.length === 0 && (
-                  <span className="text-sm text-muted-foreground">机理类型</span>
-                )}
-                {values.map((value: string) => (
-                  <ComboboxChip key={value}>{value}</ComboboxChip>
-                ))}
-                <ComboboxChipsInput />
-              </Fragment>
-            )}
-          </ComboboxValue>
-        </ComboboxChips>
-        <ComboboxContent anchor={anchor}>
-          <ComboboxEmpty>No items found.</ComboboxEmpty>
-          <ComboboxList>
-            {MECHANISM_TYPES.map((m) => (
-              <ComboboxItem key={m} value={m}>
-                {m}
-              </ComboboxItem>
-            ))}
-          </ComboboxList>
-        </ComboboxContent>
-      </Combobox>
-    </div>
-  );
+function toggle(selected: string[], value: string) {
+  const next = selected.includes(value)
+    ? selected.filter((item) => item !== value)
+    : [...selected, value];
+  return next.length ? next : undefined;
 }
 
-/** 上传者多选筛选 */
-export function UploaderFilter({ table }: { table: ReactTable<ReviewItem> }) {
-  const anchor = useComboboxAnchor();
-  const column = table.getColumn("uploadedBy");
-  const selectedUploaders = (column?.getFilterValue() as string[]) || [];
-  const allUploaders = Array.from(
-    new Set(
-      (table.getCoreRowModel().rows as { original: ReviewItem }[]).map(
-        (row) => row.original.uploadedBy,
-      ),
-    ),
-  );
+export function StatusFilter({ table }: Props) {
+  const column = table.getColumn("status")!;
+  const selected = (column.getFilterValue() as string[]) ?? [];
+  const counts = column.getFacetedUniqueValues();
+  const total = column.getFacetedRowModel().rows.length;
 
   return (
-    <div className="flex items-center gap-2">
-      <UsersRound className="w-4 h-4 text-muted-foreground shrink-0" />
-      <Combobox
-        multiple
-        autoHighlight
-        items={allUploaders}
-        value={selectedUploaders}
-        onValueChange={(values) => {
-          column?.setFilterValue(values.length ? values : undefined);
-        }}
-      >
-        <ComboboxChips ref={anchor} className="min-w-[140px] w-auto bg-background">
-          <ComboboxValue>
-            {(values) => (
-              <Fragment>
-                {values.length === 0 && (
-                  <span className="text-sm text-muted-foreground">上传者</span>
-                )}
-                {values.map((value: string) => (
-                  <ComboboxChip key={value}>{value}</ComboboxChip>
-                ))}
-                <ComboboxChipsInput />
-              </Fragment>
+    <div role="group" aria-label="审核状态（可多选）" className="flex flex-wrap items-center gap-1">
+      {["", ...Object.keys(REVIEW_STATUS_CONFIG)].map((key) => {
+        const active = key ? selected.includes(key) : !selected.length;
+        const config = REVIEW_STATUS_CONFIG[key];
+        return (
+          <button
+            key={key} aria-pressed={active}
+            onClick={() => column.setFilterValue(key ? toggle(selected, key) : undefined)}
+            className={cn(
+              "flex items-center gap-1 rounded-md px-1.5 py-1.5 text-xs transition-colors sm:gap-2 sm:px-3 sm:text-sm",
+              active ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
             )}
-          </ComboboxValue>
-        </ComboboxChips>
-        <ComboboxContent anchor={anchor}>
-          <ComboboxEmpty>No items found.</ComboboxEmpty>
-          <ComboboxList>
-            {allUploaders.map((uploader: string) => (
-              <ComboboxItem key={uploader} value={uploader}>
-                {uploader}
-              </ComboboxItem>
-            ))}
-          </ComboboxList>
-        </ComboboxContent>
-      </Combobox>
-    </div>
-  );
-}
-
-/** 状态多选筛选 */
-export function StatusFilter({ table }: { table: ReactTable<ReviewItem> }) {
-  const anchor = useComboboxAnchor();
-  const column = table.getColumn("status");
-  const selectedStatuses = (column?.getFilterValue() as string[]) || [];
-  const statusItems = ["PENDING", "APPROVED", "REJECTED"];
-
-  return (
-    <div className="flex items-center gap-2">
-      <Info className="w-4 h-4 text-muted-foreground shrink-0" />
-      <Combobox
-        multiple
-        autoHighlight
-        items={statusItems}
-        value={selectedStatuses}
-        onValueChange={(values) => {
-          column?.setFilterValue(values.length ? values : undefined);
-        }}
-      >
-        <ComboboxChips ref={anchor} className="min-w-[140px] w-auto bg-background">
-          <ComboboxValue>
-            {(values) => (
-              <Fragment>
-                {values.length === 0 && (
-                  <span className="text-sm text-muted-foreground">状态</span>
-                )}
-                {values.map((value: string) => (
-                  <ComboboxChip key={value}>
-                    {REVIEW_STATUS_CONFIG[value]?.label ?? value}
-                  </ComboboxChip>
-                ))}
-                <ComboboxChipsInput />
-              </Fragment>
-            )}
-          </ComboboxValue>
-        </ComboboxChips>
-        <ComboboxContent anchor={anchor}>
-          <ComboboxList>
-            {statusItems.map((status) => (
-              <ComboboxItem key={status} value={status}>
-                {REVIEW_STATUS_CONFIG[status]?.label ?? status}
-              </ComboboxItem>
-            ))}
-          </ComboboxList>
-        </ComboboxContent>
-      </Combobox>
-    </div>
-  );
-}
-
-/** 创建时间范围筛选 */
-export function DateRangeFilter({
-  table,
-}: {
-  table: ReactTable<ReviewItem>;
-}) {
-  const column = table.getColumn("createdAt");
-  const dateFilter = table.options.meta?.dateFilter as
-    | { from?: Date; to?: Date }
-    | undefined;
-  const setDateFilter = table.options.meta?.setDateFilter;
-  const hasFilter = !!dateFilter?.from;
-
-  const displayText = hasFilter
-    ? `${format(dateFilter.from!, "yyyy-MM-dd")} 至 ${dateFilter.to ? format(dateFilter.to, "yyyy-MM-dd") : "现在"}`
-    : "创建时间";
-
-  const clear = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setDateFilter?.(undefined);
-    column?.setFilterValue(undefined);
-  };
-
-  return (
-    <div className="flex items-center gap-1">
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button
-            variant="outline"
-            className={`gap-2 font-normal ${hasFilter ? "" : "text-muted-foreground"}`}
           >
-            <CalendarDays className="h-4 w-4" />
-            {displayText}
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent className="w-auto p-0" align="start">
-          <Calendar
-            mode="range"
-            selected={dateFilter as DateRange | undefined}
-            onSelect={(range) => {
-              if (range?.from) {
-                setDateFilter?.(range);
-                column?.setFilterValue(range);
-              } else {
-                setDateFilter?.(undefined);
-                column?.setFilterValue(undefined);
-              }
-            }}
-            numberOfMonths={1}
-            captionLayout="dropdown"
-          />
-        </PopoverContent>
-      </Popover>
-      {hasFilter && (
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-8 w-8 text-muted-foreground hover:text-foreground"
-          onClick={clear}
-          title="清除时间筛选"
-        >
-          <X className="h-4 w-4" />
-        </Button>
-      )}
+            {config?.label ?? "全部"}
+            <span className={cn("rounded px-1 text-xs tabular-nums", active ? "bg-primary-foreground/15" : "bg-muted")}>
+              {key ? counts.get(key) ?? 0 : total}
+            </span>
+          </button>
+        );
+      })}
     </div>
+  );
+}
+
+export function FieldFilter({ table, field }: Props & { field: "uploadedBy" | "mechanismType" }) {
+  const column = table.getColumn(field)!;
+  const selected = (column.getFilterValue() as string[]) ?? [];
+  const label = field === "uploadedBy" ? "上传者" : "机理类型";
+  const Icon = field === "uploadedBy" ? UsersRound : Atom;
+  const values = Array.from(new Set([
+    ...selected, ...table.options.data.map((row) => row[field]).filter(Boolean),
+  ])).sort((a, b) => a.localeCompare(b, "zh-CN"));
+
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="sm" className="font-normal" aria-label={label}>
+          <Icon className="text-muted-foreground" />
+          <span className="max-w-30 truncate">{selected.length === 1 ? selected[0] : label}</span>
+          {selected.length > 1 && <span className="text-xs">{selected.length}</span>}
+          <ChevronDown className="size-3 text-muted-foreground" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-60 p-0" align="start">
+        <Command>
+          <CommandInput placeholder={`搜索${label}`} />
+          <CommandList>
+            <CommandEmpty>没有匹配项</CommandEmpty>
+            <CommandGroup>
+              {values.map((value) => (
+                <CommandItem key={value} value={value} onSelect={() => column.setFilterValue(toggle(selected, value))}>
+                  <Check className={cn(!selected.includes(value) && "invisible")} />
+                  <span className="truncate" title={value}>{value}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+        {selected.length > 0 && (
+          <Button variant="ghost" size="sm" className="w-full" onClick={() => column.setFilterValue(undefined)}>
+            清除选择
+          </Button>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function DateRangeFilter({ table }: Props) {
+  const column = table.getColumn("createdAt")!;
+  const range = column.getFilterValue() as DateRange | undefined;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="sm" className="font-normal">
+          <CalendarDays className="text-muted-foreground" />
+          {range?.from
+            ? `${format(range.from, "yyyy/MM/dd")} – ${range.to ? format(range.to, "yyyy/MM/dd") : "至今"}`
+            : "创建日期"}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-auto p-0" align="start">
+        <Calendar
+          mode="range"
+          locale={zhCN}
+          defaultMonth={range?.from}
+          selected={range}
+          onSelect={(dates) => column.setFilterValue(dates?.from ? dates : undefined)}
+          captionLayout="dropdown"
+        />
+        {range?.from && (
+          <Button variant="ghost" size="sm" className="w-full" onClick={() => column.setFilterValue(undefined)}>
+            清除日期
+          </Button>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }

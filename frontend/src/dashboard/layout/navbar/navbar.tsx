@@ -15,7 +15,7 @@ import NavbarReactDicActions from "./navbar-ReactDic";
 import { useAskAiActions } from "@/hooks/use-askai-action";
 import { usePathname } from "next/navigation";
 import { Bot } from "lucide-react";
-// import { Fragment } from "react"
+import { useI18n } from "@/src/i18n/language-provider";
 
 function generateBreadcrumbs(pathname: string | null) {
   const pathArray = (pathname ?? "").split("/").filter(Boolean);
@@ -24,6 +24,7 @@ function generateBreadcrumbs(pathname: string | null) {
 
 export default function Navbar() {
   const pathname = usePathname();
+  const { t } = useI18n();
   const currentPage = generateBreadcrumbs(pathname);
   const { actions: askAiActions } = useAskAiActions();
 
@@ -53,14 +54,15 @@ export default function Navbar() {
           <Breadcrumb>
             <BreadcrumbList>
               <BreadcrumbItem>
-                <BreadcrumbPage>{currentPage}</BreadcrumbPage>
+                <BreadcrumbPage>{currentPage === "review" ? t("nav.dataReview") : currentPage}</BreadcrumbPage>
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
         )}
       </div>
 
-      <div className="ml-auto flex items-center px-4">
+      <div className="ml-auto flex shrink-0 items-center gap-1 px-2 sm:px-4">
+        <div id="review-navbar-actions" className="empty:hidden" />
         <NavbarAskAiActions />
         <DataupNavbar />
         <LanguageSwitchButton />

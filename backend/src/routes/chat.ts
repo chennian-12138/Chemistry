@@ -9,18 +9,17 @@ import { retrieveContext } from "../../lib/rag";
 
 const router = Router();
 
-// DeepSeek 兼容 OpenAI 协议：只需 baseURL / apiKey / model
-const client = new OpenAI({
-  apiKey: process.env.LLM_API_KEY,
-  baseURL: process.env.LLM_BASE_URL || "https://api.deepseek.com",
-});
+// 聊天路由已单独检查密钥。延迟初始化，避免未启用聊天的部署在启动时崩溃。
+let client: OpenAI | undefined;
+function chatClient() {
+  return client ??= new OpenAI({
+    apiKey: process.env.LLM_API_KEY,
+    baseURL: process.env.LLM_BASE_URL || "https://api.deepseek.com",
+  });
+}
 const MODEL = process.env.LLM_MODEL || "deepseek-v4-flash";
 
 // 标题生成用更快的 flash 模型
-const titleClient = new OpenAI({
-  apiKey: process.env.LLM_API_KEY,
-  baseURL: process.env.LLM_BASE_URL || "https://api.deepseek.com",
-});
 const TITLE_MODEL = process.env.LLM_TITLE_MODEL || "deepseek-v4-flash";
 
 const SYSTEM_PROMPT =
@@ -71,7 +70,7 @@ async function generateTitle(
   assistantResponse: string,
 ): Promise<string> {
   try {
-    const res = await titleClient.chat.completions.create({
+    const res = await chatClient().chat.completions.create({
       model: TITLE_MODEL,
       messages: [
         {
@@ -114,7 +113,7 @@ async function generateSuggestions(
   assistantResponse: string,
 ): Promise<string[]> {
   try {
-    const res = await titleClient.chat.completions.create({
+    const res = await chatClient().chat.completions.create({
       model: TITLE_MODEL,
       messages: [
         {
@@ -321,7 +320,7 @@ router.post("/", async (req: Request, res: Response): Promise<void> => {
         baseURL: byok.baseUrl,
       }).chat.completions.create(params);
     }
-    return client.chat.completions.create({
+    return chatClient().chat.completions.create({
       model: MODEL,
       stream: true,
       // 深度思考由前端开关控制：开启才输出思考链（delta.reasoning_content），默认关闭省 token

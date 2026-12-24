@@ -9,11 +9,13 @@ import {
 import { CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { X, Plus, Shield, Check, Trash2, FlaskConical } from "lucide-react";
+import { X, Plus, Shield, Check, Trash2, FlaskConical, WandSparkles } from "lucide-react";
 
 import { type DataupSchema } from "@/types/dataup-shema";
 import { useFormContext, useFieldArray } from "react-hook-form";
 import SmartValidatorDialog from "@/components/commonUI/SmartValidatorDialog";
+import { mapNumbers } from "@/lib/smarts-generator";
+import SmartsGeneratorDialog from "./SmartsGeneratorDialog";
 import ReactionPredictDialog from "./ReactionPredictDialog";
 import { useState } from "react";
 import { useDataUpActions } from "@/hooks/use-dataup-action";
@@ -22,6 +24,8 @@ interface SMARTSModuleDataProps {
   index: number;
   onRemove?: () => void;
 }
+
+type Column = "patternReactants" | "patternRegents" | "patternProducts";
 
 export default function SMARTSModuleData({
   index,
@@ -115,6 +119,24 @@ export default function SMARTSModuleData({
     `smartsPatterns.${index}.reactionPredictValidated`,
   );
 
+  const [generator, setGenerator] = useState<{ column: Column; row: number } | null>(null);
+  const target = generator && currentPattern[generator.column][generator.row];
+  // An atom may reappear on the opposite side, but must have a unique source.
+  const sourceColumns: Column[] = generator?.column === "patternProducts"
+    ? ["patternProducts"] : ["patternReactants", "patternRegents"];
+
+  function generateButton(column: Column, row: number) {
+    return (
+      <Button
+        type="button" variant="outline" size="icon"
+        title="生成 SMARTS" aria-label="生成 SMARTS"
+        onClick={() => setGenerator({ column, row })}
+      >
+        <WandSparkles />
+      </Button>
+    );
+  }
+
   return (
     <CardContent>
       <FieldSet className="border p-4 rounded-lg relative">
@@ -167,7 +189,7 @@ export default function SMARTSModuleData({
             />
           </Field>
 
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {/* 反应物列 */}
             <div className="space-y-2">
               <div className="flex justify-between items-center">
@@ -176,9 +198,10 @@ export default function SMARTSModuleData({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() =>
-                    appendReactant({ smarts: "", name: "", role: "反应物" })
-                  }
+                  onClick={() => {
+                    setValue(`smartsPatterns.${index}.reactionPredictValidated`, false);
+                    appendReactant({ smarts: "", name: "", role: "反应物" });
+                  }}
                 >
                   <Plus className="w-4 h-4" />
                 </Button>
@@ -211,6 +234,7 @@ export default function SMARTSModuleData({
                         )}
                       />
 
+                      {generateButton("patternReactants", idx)}
                       <Button
                         type="button"
                         variant={
@@ -271,7 +295,10 @@ export default function SMARTSModuleData({
                     {reactantFields.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => removeReactant(idx)}
+                        onClick={() => {
+                          setValue(`smartsPatterns.${index}.reactionPredictValidated`, false);
+                          removeReactant(idx);
+                        }}
                         className="absolute -right-2 -top-2 text-red-500 opacity-0 group-hover:opacity-100"
                       >
                         <X className="w-4 h-4" />
@@ -290,9 +317,10 @@ export default function SMARTSModuleData({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() =>
-                    appendReagent({ smarts: "", name: "", role: "反应试剂" })
-                  }
+                  onClick={() => {
+                    setValue(`smartsPatterns.${index}.reactionPredictValidated`, false);
+                    appendReagent({ smarts: "", name: "", role: "反应试剂" });
+                  }}
                 >
                   <Plus className="w-4 h-4" />
                 </Button>
@@ -325,6 +353,7 @@ export default function SMARTSModuleData({
                         )}
                       />
 
+                      {generateButton("patternRegents", idx)}
                       <Button
                         type="button"
                         variant={
@@ -385,7 +414,10 @@ export default function SMARTSModuleData({
                     {reagentFields.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => removeReagent(idx)}
+                        onClick={() => {
+                          setValue(`smartsPatterns.${index}.reactionPredictValidated`, false);
+                          removeReagent(idx);
+                        }}
                         className="absolute -right-2 -top-2 text-red-500 opacity-0 group-hover:opacity-100"
                       >
                         <X className="w-4 h-4" />
@@ -404,9 +436,10 @@ export default function SMARTSModuleData({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() =>
-                    appendProduct({ smarts: "", name: "", role: "产物" })
-                  }
+                  onClick={() => {
+                    setValue(`smartsPatterns.${index}.reactionPredictValidated`, false);
+                    appendProduct({ smarts: "", name: "", role: "产物" });
+                  }}
                 >
                   <Plus className="w-4 h-4" />
                 </Button>
@@ -439,6 +472,7 @@ export default function SMARTSModuleData({
                         )}
                       />
 
+                      {generateButton("patternProducts", idx)}
                       <Button
                         type="button"
                         variant={
@@ -499,7 +533,10 @@ export default function SMARTSModuleData({
                     {productFields.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => removeProduct(idx)}
+                        onClick={() => {
+                          setValue(`smartsPatterns.${index}.reactionPredictValidated`, false);
+                          removeProduct(idx);
+                        }}
                         className="absolute -right-2 -top-2 text-red-500 opacity-0 group-hover:opacity-100"
                       >
                         <X className="w-4 h-4" />
@@ -513,6 +550,29 @@ export default function SMARTSModuleData({
         </FieldGroup>
       </FieldSet>
 
+      {generator && target && (
+        <SmartsGeneratorDialog
+          role={target.role}
+          original={target.smarts.trim()}
+          oppositePatterns={(generator.column === "patternProducts"
+            ? [...currentPattern.patternReactants, ...currentPattern.patternRegents]
+            : currentPattern.patternProducts
+          ).map((mol) => mol.smarts.trim()).filter(Boolean)}
+          usedMaps={sourceColumns.flatMap((column) =>
+            currentPattern[column].flatMap((mol, row) =>
+              column === generator.column && row === generator.row ? [] : mapNumbers(mol.smarts),
+            ),
+          )}
+          onClose={() => setGenerator(null)}
+          onApply={(smarts) => {
+            const path = `smartsPatterns.${index}.${generator.column}.${generator.row}` as const;
+            setValue(`${path}.smarts`, smarts, { shouldDirty: true });
+            setValue(`${path}.validated`, false);
+            setValue(`smartsPatterns.${index}.reactionPredictValidated`, false);
+            setGenerator(null);
+          }}
+        />
+      )}
       <ReactionPredictDialog
         open={predictDialogOpen}
         onOpenChange={setPredictDialogOpen}

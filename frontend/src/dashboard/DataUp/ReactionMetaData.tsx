@@ -12,6 +12,7 @@ import {
   ComboboxList,
 } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
+import ReactionConditions from "./ReactionConditions";
 
 // 导入表单相关内容
 import {
@@ -99,6 +100,8 @@ export default function ReactionMetaData() {
             ></Input>
           </Field>
         </div>
+
+        <ReactionConditions />
       </CardContent>
     </Card>
   );

@@ -1,0 +1,8 @@
+/// 由部署脚本维护，随整库备份一起恢复。
+model DeploymentMigration {
+  id        String   @id
+  appliedAt DateTime @default(now()) @map("applied_at") @db.Timestamptz(6)
+
+  @@map("_chemistry_migrations")
+  @@ignore
+}

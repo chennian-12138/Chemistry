@@ -1,10 +1,10 @@
-import { DataupSchema } from "@/types/dataup-shema";
+import { DataupPayload } from "@/types/dataup-shema";
 import { languageQuery } from "@/src/i18n/locale-utils";
 
 const API_BASE =
   process.env.NEXT_PUBLIC_BETTER_AUTH_URL || "http://localhost:8000";
 
-export async function createReaction(data: DataupSchema) {
+export async function createReaction(data: DataupPayload) {
   const res = await fetch(`${API_BASE}/api/reactions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -22,9 +22,14 @@ export async function getReactions(params?: { status?: string }) {
   return res.json();
 }
 
+function reviewUrl(id: string, action: string, version?: string) {
+  const query = version ? `?version=${encodeURIComponent(version)}` : "";
+  return `${API_BASE}/api/review/${id}${action}${query}`;
+}
+
 // 审核通过
-export async function approveReaction(id: string) {
-  const res = await fetch(`${API_BASE}/api/review/${id}/approve`, {
+export async function approveReaction(id: string, version?: string) {
+  const res = await fetch(reviewUrl(id, "/approve", version), {
     method: "POST",
     credentials: "include",
   });
@@ -32,8 +37,8 @@ export async function approveReaction(id: string) {
 }
 
 // 审核拒绝
-export async function rejectReaction(id: string, reason: string) {
-  const res = await fetch(`${API_BASE}/api/review/${id}/reject`, {
+export async function rejectReaction(id: string, reason: string, version?: string) {
+  const res = await fetch(reviewUrl(id, "/reject", version), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
@@ -43,7 +48,7 @@ export async function rejectReaction(id: string, reason: string) {
 }
 
 // 更新已有反应
-export async function updateReaction(id: string, data: DataupSchema) {
+export async function updateReaction(id: string, data: DataupPayload) {
   const res = await fetch(`${API_BASE}/api/reactions/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -54,29 +59,32 @@ export async function updateReaction(id: string, data: DataupSchema) {
 }
 
 // 删除反应
-export async function deleteReaction(id: string) {
-  const res = await fetch(`${API_BASE}/api/review/${id}`, {
+export async function deleteReaction(id: string, version?: string) {
+  const res = await fetch(reviewUrl(id, "", version), {
     method: "DELETE",
     credentials: "include",
   });
-  return res.json();
+  const result = await res.json();
+  return { success: res.ok, error: result.error as string | undefined };
 }
 
-export async function searchReactDicKeyword(term: string) {
+export async function searchReactDicKeyword(term: string, signal?: AbortSignal) {
   const res = await fetch(
     `${API_BASE}/api/reactdic/search/keyword?term=${encodeURIComponent(term)}&lang=${languageQuery()}`,
     {
       credentials: "include",
+      signal,
     },
   );
   return res.json();
 }
 
-export async function searchReactDicStructure(molBlocks: string[]) {
+export async function searchReactDicStructure(molBlocks: string[], signal?: AbortSignal) {
   const res = await fetch(`${API_BASE}/api/reactdic/search/structure?lang=${languageQuery()}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
+    signal,
     body: JSON.stringify({ molBlocks }),
   });
   return res.json();
@@ -185,7 +193,7 @@ export async function getDashboardAnalytics() {
 export async function uploadDraft(
   id: string | undefined,
   name: string,
-  data: DataupSchema,
+  data: DataupPayload,
 ) {
   const res = await fetch(`${API_BASE}/api/drafts`, {
     method: "POST",

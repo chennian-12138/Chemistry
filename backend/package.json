@@ -8,7 +8,7 @@
     "dev:python": "tsx scripts/dev-python.ts",
     "dev": "concurrently \"npm run dev:python\" \"npm run dev:node\"",
     "build": "tsc",
-    "start": "node dist/server.js",
+    "start": "tsx src/app.ts",
     "test": "echo \"Error: no test specified\" && exit 1",
     "translate:db": "tsx scripts/translate-db.ts"
   },
@@ -25,7 +25,6 @@
     "@types/pg": "^8.16.0",
     "concurrently": "^9.2.1",
     "prisma": "^7.3.0",
-    "tsx": "^4.21.0",
     "typescript": "^5.9.3"
   },
   "dependencies": {
@@ -40,7 +39,8 @@
     "openai": "^6.48.0",
     "pg": "^8.18.0",
     "resend": "^6.9.1",
-    "sharp": "^0.34.5"
+    "sharp": "^0.34.5",
+    "tsx": "^4.21.0"
   },
   "prisma": {
     "schema": "./prisma/schema"
